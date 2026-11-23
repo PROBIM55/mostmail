@@ -5,10 +5,12 @@
 //! tray-hidden windows and temporarily unmounted frontend listeners cannot lose
 //! notifications.
 
+use comail_core::events::CoreEvent;
 use comail_core::{Core, NotificationOutboxItem, RoutedTab};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Runtime};
+use tauri::AppHandle;
 use tauri_plugin_clipboard_manager::ClipboardExt;
+#[cfg(not(target_os = "windows"))]
 use tauri_plugin_notification::NotificationExt;
 use tokio::time::MissedTickBehavior;
 
@@ -94,6 +96,7 @@ async fn delivery_decision(
 
 /// Start the single notification dispatcher for this app process.
 pub fn spawn_dispatcher(app: AppHandle, core: Core) {
+    let mut events = core.bus.subscribe();
     tauri::async_runtime::spawn(async move {
         if let Err(error) = core.recover_notification_deliveries().await {
             tracing::warn!(%error, "notification outbox recovery failed");
@@ -102,13 +105,57 @@ pub fn spawn_dispatcher(app: AppHandle, core: Core) {
         let mut tick = tokio::time::interval(POLL_INTERVAL);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
-            tick.tick().await;
+            tokio::select! {
+                _ = tick.tick() => {},
+                event = events.recv() => match event {
+                    Ok(CoreEvent::MailNew { .. }) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {},
+                    Ok(_) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
             dispatch_due(&app, &core).await;
         }
     });
 }
 
-async fn dispatch_due<R: Runtime>(app: &AppHandle<R>, core: &Core) {
+/// Report the WinRT Show result to the durable outbox. The desktop plugin's
+/// Windows implementation returns before its background Show finishes.
+pub(crate) async fn show_mail_toast(
+    app: &AppHandle,
+    title: String,
+    body: String,
+) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            let on_click = app.clone();
+            tauri_winrt_notification::Toast::new(&app.config().identifier)
+                .title(&title)
+                .text1(&body)
+                .on_activated(move |_| {
+                    let app = on_click.clone();
+                    let _ = on_click.run_on_main_thread(move || crate::show_main(&app));
+                    Ok(())
+                })
+                .show()
+                .map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        app.notification()
+            .builder()
+            .title(title)
+            .body(body)
+            .show()
+            .map_err(|error| error.to_string())
+    }
+}
+
+async fn dispatch_due(app: &AppHandle, core: &Core) {
     let settings = match core.get_settings().await {
         Ok(settings) => settings,
         Err(error) => {
@@ -200,7 +247,23 @@ async fn dispatch_due<R: Runtime>(app: &AppHandle<R>, core: &Core) {
             Some(code) => code_notification_copy(&item, code, settings.copy_verification_codes),
             None => notification_copy(&item),
         };
-        match app.notification().builder().title(title).body(body).show() {
+        let mailbox = core.list_accounts().await.ok().and_then(|accounts| {
+            accounts
+                .into_iter()
+                .find(|account| account.id == item.account_id)
+        });
+        let title = mailbox.map_or_else(
+            || title.clone(),
+            |account| {
+                let company = account
+                    .display_name
+                    .as_deref()
+                    .filter(|name| !name.trim().is_empty())
+                    .unwrap_or(&account.email);
+                format!("{company} · {title}")
+            },
+        );
+        match show_mail_toast(app, title, body).await {
             Ok(()) => match core.mark_notification_delivered(item.id).await {
                 Ok(true) => {}
                 Ok(false) => tracing::warn!(

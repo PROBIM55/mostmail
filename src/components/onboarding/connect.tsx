@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { call } from "../../ipc/commands";
-import { errorMessage } from "../../ipc/errors";
+import { errorMessage, parseError } from "../../ipc/errors";
 import type { AddPasswordAccountArgs } from "../../ipc/types";
 import { queryClient } from "../../queries/client";
 import { useUi } from "../../stores/ui";
 import { Button } from "../ui/Button";
-import { FormField as Field, inputCls, Segmented } from "../ui/Field";
+import { FormField as Field, inputCls } from "../ui/Field";
+import { GoogleRegistration } from "./GoogleRegistration";
 
 /**
  * Account connection, shared by the first-run flow (OnboardingFlow) and the
@@ -20,9 +22,34 @@ interface Preset {
   smtpHost: string;
   smtpPort: number;
   hasNote?: boolean;
+  helpUrl?: string;
 }
 
-const PRESETS: Record<string, Preset> = {
+const PRESETS = {
+  gmail: {
+    imapHost: "imap.gmail.com",
+    imapPort: 993,
+    smtpHost: "smtp.gmail.com",
+    smtpPort: 465,
+    hasNote: true,
+    helpUrl: "https://support.google.com/accounts/answer/185833",
+  },
+  yandex: {
+    imapHost: "imap.yandex.ru",
+    imapPort: 993,
+    smtpHost: "smtp.yandex.ru",
+    smtpPort: 465,
+    hasNote: true,
+    helpUrl: "https://yandex.ru/support/yandex-360/customers/mail/ru/mail-clients/mail-clients-troubleshooting.html",
+  },
+  mailru: {
+    imapHost: "imap.mail.ru",
+    imapPort: 993,
+    smtpHost: "smtp.mail.ru",
+    smtpPort: 465,
+    hasNote: true,
+    helpUrl: "https://help.mail.ru/mail/login/mailer/",
+  },
   fastmail: {
     imapHost: "imap.fastmail.com",
     imapPort: 993,
@@ -37,20 +64,15 @@ const PRESETS: Record<string, Preset> = {
     smtpPort: 587,
     hasNote: true,
   },
-  gmail: {
-    imapHost: "imap.gmail.com",
-    imapPort: 993,
-    smtpHost: "smtp.gmail.com",
-    smtpPort: 465,
-    hasNote: true,
-  },
   custom: {
     imapHost: "",
     imapPort: 993,
     smtpHost: "",
     smtpPort: 587,
   },
-};
+} satisfies Record<string, Preset>;
+type PresetKey = keyof typeof PRESETS;
+const DEFAULT_PRESET: PresetKey = "gmail";
 
 export type OAuthProvider = "gmail" | "microsoft";
 
@@ -59,9 +81,11 @@ export type OAuthProvider = "gmail" | "microsoft";
 export function useOAuth({ onDone, onLeave }: { onDone?: () => void; onLeave?: () => void } = {}) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState<OAuthProvider | null>(null);
+  const [needsGoogleRegistration, setNeedsGoogleRegistration] = useState(false);
 
   const start = async (provider: OAuthProvider) => {
     const pushToast = useUi.getState().pushToast;
+    setNeedsGoogleRegistration(false);
     setBusy(provider);
     try {
       await call("start_oauth", { provider });
@@ -69,8 +93,12 @@ export function useOAuth({ onDone, onLeave }: { onDone?: () => void; onLeave?: (
       pushToast({ kind: "info", message: t("onboarding:oauthConnected") });
       onDone?.();
     } catch (err) {
-      const raw = err instanceof Error ? err.message : String(err);
-      if (raw.includes("no OAuth app configured")) {
+      const raw = parseError(err).message;
+      if (provider === "gmail" && raw.includes("Google client secret missing for environment")) {
+        pushToast({kind: "error", message: t("onboarding:googleSetup.environment")});
+      } else if (provider === "gmail" && (raw.includes("no OAuth app configured") || raw.includes("Google client secret missing"))) {
+        setNeedsGoogleRegistration(true);
+      } else if (raw.includes("no OAuth app configured")) {
         // Take the user straight to the fields they need to fill in.
         useUi.getState().set({ panel: "settings", settingsTab: "accounts" });
         onLeave?.();
@@ -80,7 +108,15 @@ export function useOAuth({ onDone, onLeave }: { onDone?: () => void; onLeave?: (
           durationMs: 6000,
         });
       } else if (!raw.includes("sign-in cancelled")) {
-        pushToast({ kind: "error", message: errorMessage(err) });
+        const reason = provider === "gmail" && (
+          raw.includes("access_denied") ? "denied" :
+          raw.includes("invalid_client") ? "invalidClient" :
+          raw.includes("gmail mail permission missing") ? "mailPermission" :
+          raw.includes("gmail offline permission missing") ? "offlinePermission" :
+          raw.includes("sign-in timed out") ? "timeout" : null
+        );
+        if (reason === "invalidClient") setNeedsGoogleRegistration(true);
+        pushToast({ kind: "error", message: reason ? t(`onboarding:googleSetup.${reason}`) : errorMessage(err) });
       }
     } finally {
       setBusy(null);
@@ -91,7 +127,11 @@ export function useOAuth({ onDone, onLeave }: { onDone?: () => void; onLeave?: (
     void call("cancel_oauth", {}).catch(() => {});
   };
 
-  return { busy, start, cancel };
+  const registration = needsGoogleRegistration ? <GoogleRegistration onReady={() => {
+    setNeedsGoogleRegistration(false);
+    void start("gmail");
+  }} /> : null;
+  return { busy, start, cancel, registration };
 }
 
 export function GoogleLogo({ size = 16 }: { size?: number }) {
@@ -140,6 +180,7 @@ export function OAuthButtons({ oauth }: { oauth: ReturnType<typeof useOAuth> }) 
           </span>
         </button>
       ))}
+      {oauth.registration}
     </>
   );
 }
@@ -151,21 +192,24 @@ export function OAuthButtons({ oauth }: { oauth: ReturnType<typeof useOAuth> }) 
 export function ImapForm({
   onDone,
   onBack,
+  oauth,
 }: {
   onDone?: () => void;
   onBack: () => void;
+  oauth: ReturnType<typeof useOAuth>;
 }) {
   const { t } = useTranslation();
-  const [preset, setPreset] = useState<keyof typeof PRESETS>("fastmail");
+  const [preset, setPreset] = useState<PresetKey>(DEFAULT_PRESET);
   const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
-  const [imapHost, setImapHost] = useState(PRESETS.fastmail.imapHost);
-  const [imapPort, setImapPort] = useState(PRESETS.fastmail.imapPort);
-  const [smtpHost, setSmtpHost] = useState(PRESETS.fastmail.smtpHost);
-  const [smtpPort, setSmtpPort] = useState(PRESETS.fastmail.smtpPort);
+  const [imapHost, setImapHost] = useState(PRESETS[DEFAULT_PRESET].imapHost);
+  const [imapPort, setImapPort] = useState(PRESETS[DEFAULT_PRESET].imapPort);
+  const [smtpHost, setSmtpHost] = useState(PRESETS[DEFAULT_PRESET].smtpHost);
+  const [smtpPort, setSmtpPort] = useState(PRESETS[DEFAULT_PRESET].smtpPort);
   const [editServers, setEditServers] = useState(false);
-  const [busy, setBusy] = useState<"test" | "add" | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const isCustom = preset === "custom";
@@ -175,11 +219,16 @@ export function ImapForm({
   const smtpGuess = isCustom && domain ? `smtp.${domain}` : "";
   const imapEffective = imapHost.trim() || imapGuess;
   const smtpEffective = smtpHost.trim() || smtpGuess;
+  const validPorts = [imapPort, smtpPort].every(port => Number.isInteger(port) && port > 0 && port <= 65535);
+  const provider: Preset = PRESETS[preset];
 
-  const applyPreset = (key: keyof typeof PRESETS) => {
+  const applyPreset = (key: PresetKey) => {
+    if (key === preset) return;
     setPreset(key);
     setEditServers(false);
     setError(null);
+    setPassword("");
+    setUsername("");
     const p = PRESETS[key];
     setImapHost(p.imapHost);
     setImapPort(p.imapPort);
@@ -190,8 +239,8 @@ export function ImapForm({
   const buildArgs = (): AddPasswordAccountArgs => ({
     email: email.trim(),
     displayName: displayName.trim() || null,
-    username: email.trim(),
-    password,
+    username: showServers && username.trim() ? username.trim() : email.trim(),
+    password: preset === "gmail" ? password.replace(/\s+/g, "") : password,
     imapHost: imapEffective,
     imapPort,
     smtpHost: smtpEffective,
@@ -199,32 +248,24 @@ export function ImapForm({
   });
 
   const submit = async () => {
+    if (busy || !validPorts) return;
+    const args = buildArgs();
     setError(null);
-    setBusy("test");
+    setBusy(true);
     try {
-      const test = await call("test_connection", { args: buildArgs() });
-      if (!test.ok) {
-        setError(
-          test.error
-            ? errorMessage(test.error)
-            : t("onboarding:connectionFailed"),
-        );
-        return;
-      }
-      setBusy("add");
-      await call("add_account_password", { args: buildArgs() });
+      await call("add_account_password", { args });
       await queryClient.invalidateQueries({ queryKey: ["accounts"] });
       useUi
         .getState()
         .pushToast({
           kind: "info",
-          message: t("onboarding:accountConnected", { email: email.trim() }),
+          message: t("onboarding:accountConnected", { email: args.email }),
         });
       onDone?.();
     } catch (err) {
       setError(errorMessage(err));
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   };
 
@@ -236,16 +277,15 @@ export function ImapForm({
         void submit();
       }}
     >
-      <div className="self-start">
-        <Segmented
-          value={preset}
-          onChange={applyPreset}
-          options={Object.keys(PRESETS).map((k) => ({
-            value: k,
-            label: t(`onboarding:provider.${k}`),
-          }))}
-        />
-      </div>
+      <fieldset className="contents" disabled={busy || oauth.busy !== null}>
+      <Field label={t("onboarding:field.provider")}>
+        <select className={inputCls} aria-label={t("onboarding:field.provider")}
+          value={preset} onChange={e => applyPreset(e.target.value as PresetKey)}>
+          {Object.keys(PRESETS).map(key => <option key={key} value={key}>
+            {t(`onboarding:provider.${key}`)}
+          </option>)}
+        </select>
+      </Field>
 
       <div className="flex flex-col gap-3">
         <Field label={t("onboarding:field.email")}>
@@ -257,18 +297,22 @@ export function ImapForm({
             autoFocus
           />
         </Field>
-        <Field label={t("onboarding:field.password")}>
+        <Field label={t(provider.hasNote ? "onboarding:field.appPassword" : "onboarding:field.password")}>
           <Input
             value={password}
             onChange={setPassword}
             type="password"
             placeholder={t("onboarding:placeholder.password")}
           />
-          {PRESETS[preset].hasNote && (
+          {provider.hasNote && (
             <span className="text-xs text-ink-faint">
               {t(`onboarding:note.${preset}`)}
             </span>
           )}
+          {provider.helpUrl && <button type="button" className="co-onb-link self-start text-sm"
+            onClick={() => { const url = provider.helpUrl!; void openUrl(url).catch(() => window.open(url, "_blank", "noopener,noreferrer")); }}>
+            {t("onboarding:appPasswordHelp")}
+          </button>}
         </Field>
         <Field label={t("onboarding:field.displayName")}>
           <Input
@@ -282,6 +326,9 @@ export function ImapForm({
 
       {showServers ? (
         <div className="flex flex-col gap-3 rounded-control border border-hairline bg-bg0/60 p-3">
+          <Field label={t("onboarding:field.login")}>
+            <Input value={username} onChange={setUsername} placeholder={email || t("onboarding:placeholder.email")} />
+          </Field>
           <ServerRow
             label={t("onboarding:field.imapHost")}
             host={imapHost}
@@ -318,6 +365,16 @@ export function ImapForm({
           </button>
         </div>
       )}
+      </fieldset>
+
+      {preset === "gmail" && <div className="flex flex-col gap-2">
+        <button type="button" className="co-onb-link self-start text-sm"
+          disabled={busy || (oauth.busy !== null && oauth.busy !== "gmail")}
+          onClick={() => oauth.busy === "gmail" ? oauth.cancel() : void oauth.start("gmail")}>
+          {oauth.busy === "gmail" ? t("settings:accounts.cancelWaiting", {waiting: t("onboarding:waitingForGoogle")}) : t("onboarding:googleSetup.advanced")}
+        </button>
+        {oauth.registration}
+      </div>}
 
       {error && (
         <p className="rounded-control border border-danger/25 bg-danger/5 px-3 py-2 text-sm text-danger">
@@ -330,20 +387,16 @@ export function ImapForm({
           type="submit"
           variant="primary"
           disabled={
-            busy != null ||
+            busy || oauth.busy != null || !validPorts ||
             !email.trim() ||
             !password ||
             !imapEffective ||
             !smtpEffective
           }
         >
-          {busy === "test"
-            ? t("onboarding:testingConnection")
-            : busy === "add"
-              ? t("onboarding:adding")
-              : t("onboarding:connect")}
+          {busy ? t("onboarding:testingConnection") : t("onboarding:connect")}
         </Button>
-        <Button variant="ghost" onClick={onBack}>
+        <Button variant="ghost" disabled={busy || oauth.busy !== null} onClick={onBack}>
           {t("onboarding:back")}
         </Button>
       </div>

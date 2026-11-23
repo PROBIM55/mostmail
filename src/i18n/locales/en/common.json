@@ -1,4 +1,6 @@
 {
+  "minimum": "min {{value}}",
+  "mostmail":{"connectionWarning":"Sync issue: {{account}}. Saved mail remains available."},
   "permanentDelete": {
     "title": "Delete permanently",
     "confirm_one": "Permanently delete the messages in Trash from {{count}} selected conversation? Messages outside Trash will be kept. This cannot be undone.",
@@ -97,6 +99,7 @@
     "empty": "No matching commands"
   },
   "search": {
+    "resultCount": "Results: {{value}}",
     "placeholder": "Search mail…",
     "try": "Try",
     "emptyHint": "Search across every account, folder, and message.",
@@ -323,6 +326,8 @@
     "unread_other": "{{count}} unread"
   },
   "threadRow": {
+    "unread": "Unread",
+    "read": "Read",
     "hasAttachments": "Has attachments",
     "attachment": "Attachment",
     "starred": "Starred",
@@ -352,6 +357,7 @@
     "manageLabels": "Manage labels",
     "settings": "Settings",
     "accountSettings": "Account settings",
+    "toggleFolder": "Expand or collapse folder",
     "calendar": "Calendar"
   },
   "notification": {

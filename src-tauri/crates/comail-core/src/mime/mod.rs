@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default)]
 pub struct ParsedHeaders {
     pub message_id: Option<String>,
+    pub reply_parent_mid: Option<String>,
     pub subject: String,
     pub from: Option<Address>,
     pub to: Vec<Address>,
@@ -1531,6 +1532,17 @@ fn parse_headers(msg: &mail_parser::Message) -> ParsedHeaders {
 
     ParsedHeaders {
         message_id: msg.message_id().map(|s| s.to_string()),
+        // Many Exchange clients trim References in the middle. The explicit
+        // parent wins even when it is outside the locally available thread.
+        reply_parent_mid: match msg.in_reply_to().as_text_list() {
+            Some([parent]) => Some(parent.to_string()),
+            Some(list) if !list.is_empty() => None,
+            _ => msg
+                .references()
+                .as_text_list()
+                .and_then(|ids| ids.last())
+                .map(ToString::to_string),
+        },
         subject: msg.subject().unwrap_or_default().to_string(),
         from,
         to: collect_addrs(msg.to()),
@@ -1717,12 +1729,22 @@ fn extract_data_uri_images(html: &str) -> (String, Vec<InlineImage>) {
 
 /// Build a raw RFC 5322 message. Returns (message_id, raw_bytes).
 pub fn build_message(out: &OutgoingMessage) -> Result<(String, Vec<u8>)> {
-    let msg_id = format!(
-        "<{}.{}@{}>",
-        chrono::Utc::now().timestamp_micros(),
-        rand_token(),
-        out.message_id_domain
-    );
+    build_message_with_id(out, None)
+}
+
+/// A bridge operation keeps its Message-ID when the local queue retries.
+pub fn build_message_with_id(
+    out: &OutgoingMessage,
+    stable_id: Option<&str>,
+) -> Result<(String, Vec<u8>)> {
+    let msg_id = stable_id.map(str::to_owned).unwrap_or_else(|| {
+        format!(
+            "<{}.{}@{}>",
+            chrono::Utc::now().timestamp_micros(),
+            rand_token(),
+            out.message_id_domain
+        )
+    });
 
     let to_mb: Vec<(String, String)> = out
         .to

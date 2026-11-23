@@ -45,7 +45,7 @@ export function ConnectStep({
             animate={{ opacity: 1, x: 0, transition: SPRING }}
             exit={{ opacity: 0, x: 18, transition: { duration: 0.14 } }}
           >
-            <ImapForm onDone={advance} onBack={() => setForm(false)} />
+            <ImapForm oauth={oauth} onDone={advance} onBack={() => setForm(false)} />
           </motion.div>
         ) : (
           <motion.div
@@ -80,14 +80,6 @@ export function ConnectStep({
               </>
             ) : (
               <>
-                <div className="flex flex-col gap-2.5">
-                  <OAuthButtons oauth={oauth} />
-                </div>
-                <div>
-                  <div className="co-onb-or">
-                    <span>{t("onboarding:flow.or", "or")}</span>
-                  </div>
-                </div>
                 <div>
                   <button type="button" className="co-provider-btn" onClick={() => setForm(true)}>
                     <Icon name="mail" size={16} />
@@ -95,6 +87,14 @@ export function ConnectStep({
                     <Icon name="chevronRight" size={14} />
                   </button>
                 </div>
+                <details className="rounded-control border border-hairline p-3">
+                  <summary className="cursor-pointer text-sm text-ink-muted">
+                    {t("onboarding:flow.connect.oauthAdvanced")}
+                  </summary>
+                  <div className="mt-3 flex flex-col gap-2.5">
+                    <OAuthButtons oauth={oauth} />
+                  </div>
+                </details>
                 <AnimatePresence>
                   {oauth.busy && (
                     <motion.p

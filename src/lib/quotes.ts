@@ -39,9 +39,9 @@ const HTML_QUOTE_MARKERS = [
 // ships. Outlook and similar clients top-post and prepend this header block
 // above the quoted message; the labels survive sanitization even when the
 // wrapping div's id/class does not.
-const FROM_LABEL = /(?:From|De|Von|Từ|发件人|寄件者|差出人)\s*:/i;
+const FROM_LABEL = /(?:From|De|Von|Từ|От кого|От|发件人|寄件者|差出人)\s*:/i;
 const TO_OR_SUBJECT_LABEL =
-  /(?:To|Sent|Date|À|Envoyé|An|Gesendet|Betreff|Objet|Subject|Sujet|Đến|Chủ đề|收件人|主题|件名|宛先)\s*:/i;
+  /(?:To|Sent|Date|À|Envoyé|An|Gesendet|Betreff|Objet|Subject|Sujet|Đến|Chủ đề|Кому|Отправлено|Тема|Дата|收件人|主题|件名|宛先)\s*:/i;
 
 /** Does this HTML fragment carry anything the reader would see (text or an
  *  image), rather than just empty wrapper tags/whitespace? */

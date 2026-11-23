@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { replyRecipients } from "../../lib/replyRecipients";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -7,15 +9,16 @@ import { errorMessage } from "../../ipc/errors";
 import { call } from "../../ipc/commands";
 import { MOCK_MODE } from "../../ipc/mock";
 import { subscribeEvent } from "../../ipc/events";
-import type { Address, AiDraftAction, DraftAttachment, MessageDetail, Snippet } from "../../ipc/types";
+import type { Account, Address, AiDraftAction, DraftAttachment, MessageDetail, Snippet } from "../../ipc/types";
 import { RecipientField } from "./RecipientField";
 import { Checkbox } from "../ui/Field";
 import { onComposerAction } from "../../keyboard/commands";
 import { advanceAfter, buildCommandContext } from "../../keyboard/context";
 import { calendarPrefill } from "../../lib/calendarSuggestion";
-import { addressName, longTime, MOD_LABEL } from "../../lib/format";
+import { accountColor, accountShortName, addressName, longTime, MOD_LABEL } from "../../lib/format";
+import { MailboxBadge } from "../common/MailboxBadge";
 import { stripQuoteMarkers } from "../../lib/quotes";
-import { decodeEntities, escapeHtml, htmlToText, isHtmlEmpty, textToHtml } from "../../lib/richtext";
+import { escapeHtml, htmlToText, isHtmlEmpty, textToHtml } from "../../lib/richtext";
 import {
   pickSignature,
   replaceSignature,
@@ -91,7 +94,7 @@ function initialFields(c: ComposerState, selfEmails: Set<string>) {
       cc: c.initial.cc ?? [],
       bcc: c.initial.bcc ?? [],
       subject: c.initial.subject ?? "",
-      bodyHtml: bodyHtml ?? textToHtml(body),
+      bodyHtml: (bodyHtml ?? textToHtml(body)) + (c.prefillQuote ? selectionQuoteHtml(c.prefillQuote) : ""),
       quote: q,
     };
   }
@@ -99,7 +102,6 @@ function initialFields(c: ComposerState, selfEmails: Set<string>) {
   if (!m || c.mode === "new") {
     return { to: [], cc: [], bcc: [], subject: "", bodyHtml: "", quote: "" };
   }
-  const notSelf = (a: Address) => !selfEmails.has(a.email.toLowerCase());
   // A passage the user selected in the thread seeds the body as a blockquote.
   const prefillHtml = c.prefillQuote ? selectionQuoteHtml(c.prefillQuote) : "";
   const reSubject = /^re:/i.test(m.subject)
@@ -117,23 +119,8 @@ function initialFields(c: ComposerState, selfEmails: Set<string>) {
       quote: forwardBlock(m),
     };
   }
-  const primary = m.isOutgoing ? m.to : [m.from];
-  if (c.mode === "reply") {
-    return {
-      to: primary.filter(notSelf),
-      cc: [],
-      bcc: [],
-      subject: reSubject,
-      bodyHtml: prefillHtml,
-      quote: quote(m),
-    };
-  }
-  // reply_all
-  const to = [...primary, ...m.to].filter(notSelf);
-  const dedupTo = to.filter((a, i) => to.findIndex((b) => b.email === a.email) === i);
   return {
-    to: dedupTo.length > 0 ? dedupTo : primary,
-    cc: m.cc.filter(notSelf),
+    ...replyRecipients(m, c.mode, selfEmails),
     bcc: [],
     subject: reSubject,
     bodyHtml: prefillHtml,
@@ -182,7 +169,9 @@ function quoteToHtml(quoteText: string): string {
   return `<div>${escapeHtml(header)}</div><blockquote>${textToHtml(rest)}</blockquote>`;
 }
 
-export function Composer({ state, inline }: { state: ComposerState; inline?: boolean }) {
+export function Composer({ state, inline, chatReply, onSendingChange }: {
+  state: ComposerState; inline?: boolean; chatReply?: { excerpt:string; jump:()=>void }; onSendingChange?: (sending:boolean)=>void;
+}) {
   const { t } = useTranslation();
   const { data: accounts } = useAccounts();
   const { data: snippets } = useSnippets();
@@ -195,26 +184,47 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
   const availabilityOpen = useUi((s) => s.availabilityOpen);
 
   const selfEmails = useMemo(
-    () => new Set((accounts ?? []).map((a) => a.email.toLowerCase())),
-    [accounts],
+    () => new Set((accounts ?? []).filter((a) => a.id === (state.replyTo?.accountId ?? state.accountId)).map((a) => a.email.toLowerCase())),
+    [accounts, state.replyTo?.accountId, state.accountId],
   );
   const init = useMemo(() => initialFields(state, selfEmails), [state, selfEmails]);
 
-  const [accountId, setAccountId] = useState<number>(
-    state.accountId ?? accountFilter ?? accounts?.[0]?.id ?? 1,
+  const fixedAccount = state.mode !== "new" ? state.replyTo?.accountId ?? state.accountId : undefined;
+  const [selectedAccountId, setAccountId] = useState<number>(
+    () => state.accountId ?? accountFilter ?? (accounts?.length === 1 ? accounts[0].id : 0),
   );
+  const accountId = fixedAccount ?? selectedAccountId;
+  const [selectedEmail, setSelectedEmail] = useState(() => accounts?.find(a => a.id === accountId)?.email);
+  const sender = accounts?.find(a => a.id === accountId && a.email === selectedEmail);
   const [to, setTo] = useState<Address[]>(init.to);
   const [cc, setCc] = useState<Address[]>(init.cc);
   const [bcc, setBcc] = useState<Address[]>(init.bcc);
   const [subject, setSubject] = useState(init.subject);
   /** rich HTML body (plain-text fallback is derived at save/send time) */
-  const [body, setBody] = useState(init.bodyHtml);
+  const latestBody = useRef(init.bodyHtml);
+  const [replacement, setReplacement] = useState({ html: init.bodyHtml });
+  const [bodyEmpty, setBodyEmpty] = useState(() => isHtmlEmpty(stripSignature(init.bodyHtml)));
+  const setBody = (html: string) => {
+    latestBody.current = html;
+    fieldsRef.current.body = html;
+    setReplacement({ html });
+    setBodyEmpty(isHtmlEmpty(stripSignature(html)));
+  };
   const [showCc, setShowCc] = useState(init.cc.length > 0 || init.bcc.length > 0);
+  const [showBcc, setShowBcc] = useState(init.bcc.length > 0);
+  const [addressesOpen, setAddressesOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [repliesMenu, setRepliesMenu] = useState<{x:number; y:number} | null>(null);
+  const repliesTrigger = useRef<HTMLButtonElement>(null);
+  const [generating, setGenerating] = useState(false);
+  const generation = useRef(0);
   const [draftId, setDraftId] = useState<number | null>(state.draftId ?? null);
+  const storedDraftId = useRef<number | null>(state.draftId ?? null);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [sendLaterOpen, setSendLaterOpen] = useState(false);
   const [snippetOpen, setSnippetOpen] = useState(false);
   const [sending, setSending] = useState(false);
+  const sendingRef = useRef(false);
   const [attachments, setAttachments] = useState<DraftAttachment[]>(
     state.initial?.attachments ?? [],
   );
@@ -232,12 +242,17 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
 
   // Quoted original: collapsed behind "⋯", appended back on save/send.
   const [quoteOpen, setQuoteOpen] = useState(false);
-  const [quoteRemoved, setQuoteRemoved] = useState(false);
+  const [quoteRemoved, setQuoteRemoved] = useState(state.initial?.quoteRemoved ?? false);
 
   // "Write with AI" inline bar
   const [aiOpen, setAiOpen] = useState(false);
   const [aiInstruction, setAiInstruction] = useState("");
   const [aiPending, setAiPending] = useState(false);
+  useLayoutEffect(() => {
+    onSendingChange?.(sending || aiPending);
+    return () => onSendingChange?.(false);
+  }, [sending, aiPending, onSendingChange]);
+  const bodyBeforeStream = useRef<string | null>(null);
   /** null = follow the saved setting; true/false = per-draft override */
   const [aiVoice, setAiVoice] = useState<boolean | null>(null);
   /** one-shot undo: body as it was before the current run of AI edits */
@@ -258,7 +273,9 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
   const [quickReplies, setQuickReplies] = useState<string[] | null>(null);
   const [quickRepliesFallback, setQuickRepliesFallback] = useState(false);
   const aiQuickReplies = aiSettings?.aiQuickReplies;
+  const showSuggestions = chatReply ? repliesMenu !== null : bodyEmpty;
   useEffect(() => {
+    if (!showSuggestions) return;
     if (state.mode !== "reply" && state.mode !== "reply_all") return;
     const threadId = state.replyTo?.threadId;
     if (threadId == null) return;
@@ -277,7 +294,10 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
           setQuickRepliesFallback(true);
           return;
         }
-        const suggestions = await call("ai_quick_replies", { threadId });
+        const suggestions = await queryClient.fetchQuery({
+          queryKey:["quick-replies", threadId, state.replyTo?.id], staleTime:60_000,
+          queryFn:() => call("ai_quick_replies", { threadId }),
+        });
         if (cancelled) return;
         if (suggestions.length > 0) setQuickReplies(suggestions);
         else setQuickRepliesFallback(true);
@@ -288,24 +308,38 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
     return () => {
       cancelled = true;
     };
-  }, [state.mode, state.replyTo?.threadId, aiQuickReplies]);
+  }, [state.mode, state.replyTo?.threadId, state.replyTo?.id, aiQuickReplies, showSuggestions]);
 
   const bodyRef = useRef<RichBodyHandle>(null);
-  const dirtyRef = useRef(false);
+  const composerRef = useRef<HTMLDivElement>(null);
+  const dirtyRef = useRef(state.initial?.unsaved ?? false);
+  const mounted = useRef(true);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const revision = useRef(0);
+  const lastEditAt = useRef(0);
+  const saving = useRef<Promise<number> | null>(null);
   const fieldsRef = useRef({
-    accountId, to, cc, bcc, subject, body, draftId, attachments,
+    accountId, senderEmail: selectedEmail, to, cc, bcc, subject, body: latestBody.current, draftId, attachments,
+    mode: state.mode, parentId: state.replyTo?.id,
     quote: init.quote, quoteRemoved,
   });
   fieldsRef.current = {
-    accountId, to, cc, bcc, subject, body, draftId, attachments,
+    accountId, senderEmail: selectedEmail, to, cc, bcc, subject, body: latestBody.current, draftId, attachments,
+    mode: state.mode, parentId: state.replyTo?.id,
     quote: init.quote, quoteRemoved,
   };
 
   useEffect(() => {
-    if (accounts && !accounts.some((a) => a.id === accountId) && accounts[0]) {
+    if (accountId === 0 && state.mode === "new" && accounts?.length === 1) {
       setAccountId(accounts[0].id);
+      setSelectedEmail(accounts[0].email);
+    } else if (accountId && selectedEmail === undefined && accounts) {
+      setSelectedEmail(accounts.find(a => a.id === accountId)?.email);
     }
-  }, [accounts, accountId]);
+  }, [accounts, accountId, selectedEmail, state.mode]);
 
   // Manual signature override for this compose: undefined = follow the mode
   // default, null = explicitly none, string = a specific signature id.
@@ -338,7 +372,7 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
     const pristine = stripSignature(cur) === init.bodyHtml || isHtmlEmpty(stripSignature(cur));
     setBody(next);
     // keep the caret at the top for replies so typing lands above the signature
-    if (pristine && (state.mode === "reply" || state.mode === "reply_all")) {
+    if (!state.passive && pristine && (state.mode === "reply" || state.mode === "reply_all")) {
       requestAnimationFrame(() => bodyRef.current?.focusStart());
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -392,21 +426,59 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
   }, []);
 
   const markDirty = () => {
-    if (!dirtyRef.current) {
-      dirtyRef.current = true;
-      set({ composerDirty: true });
-    }
+    if (!mounted.current) return;
+    lastEditAt.current = Date.now();
+    revision.current++;
+    if (dirtyRef.current) return;
+    const ui = useUi.getState();
+    if (ui.composer?.passive && ui.composer.replyTo?.threadId === state.replyTo?.threadId)
+      ui.set({composer:{...ui.composer, passive:false}});
+    dirtyRef.current = true;
+    set({ composerDirty: true });
   };
 
-  const saveDraft = useCallback(async (): Promise<number> => {
-    const f = fieldsRef.current;
+  const target = state.replyTo;
+  const replyIdentity = String(target?.id) + "/" + state.mode;
+  const previousReply = useRef(state.previousReplyIdentity ?? replyIdentity);
+  useLayoutEffect(() => {
+    if (previousReply.current === replyIdentity) return;
+    previousReply.current = replyIdentity;
+    if (!chatReply || !target || (state.mode !== "reply" && state.mode !== "reply_all")) return;
+    generation.current++;
+    setGenerating(false);
+    setRepliesMenu(null);
+    setAiPrevBody(null);
+    setAiLastRun(null);
+    setAiActions([]);
+    setQuickReplies(null);
+    const recipients = replyRecipients(target, state.mode, selfEmails);
+    setTo(recipients.to);
+    setCc(recipients.cc);
+    setBcc([]);
+    setShowCc(recipients.cc.length > 0);
+    setShowBcc(false);
+    setAddressesOpen(false);
+    if (!state.passive) bodyRef.current?.focus();
+    setQuoteOpen(false);
+    setQuoteRemoved(false);
+    setSubject(/^re:/i.test(target.subject) ? target.subject : i18n.t("compose:replyPrefix", {subject:target.subject}));
+    // A selection on an otherwise empty reply needn't create a stored draft.
+    if (dirtyRef.current || fieldsRef.current.draftId != null || saving.current) markDirty();
+  }, [chatReply, replyIdentity, target, state.mode, selfEmails]);
+
+  const saveDraft = useCallback(async (snapshot?:typeof fieldsRef.current): Promise<number> => {
+    while (saving.current) await saving.current;
+    const version = revision.current;
+    const f = snapshot ?? fieldsRef.current;
+    if (!queryClient.getQueryData<Account[]>(["accounts"])?.some(a => a.id === f.accountId && a.email === f.senderEmail))
+      throw new Error(i18n.t("compose:chooseMailbox"));
     const plain = htmlToText(f.body);
     const withQuote = f.quote !== "" && !f.quoteRemoved;
     const fullBody = withQuote ? `${plain.replace(/\s+$/, "")}\n\n${f.quote}` : plain;
     const fullHtml = withQuote ? `${f.body}<br><br>${quoteToHtml(f.quote)}` : f.body;
-    const { draftId: newId } = await call("save_draft", {
+    const pending = call("save_draft", {
       args: {
-        draftId: f.draftId,
+        draftId: storedDraftId.current,
         accountId: f.accountId,
         to: f.to,
         cc: f.cc,
@@ -414,39 +486,61 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
         subject: f.subject,
         bodyText: fullBody,
         bodyHtml: fullHtml,
-        mode: state.mode,
-        inReplyToMessageId: state.replyTo?.id ?? null,
+        mode: f.mode,
+        inReplyToMessageId: f.parentId ?? null,
         attachments: f.attachments,
       },
-    });
-    setDraftId(newId);
-    fieldsRef.current.draftId = newId;
-    setSavedAt(Date.now());
-    dirtyRef.current = false;
-    set({ composerDirty: false, editingDraftId: newId });
-    return newId;
-  }, [state.mode, state.replyTo, set]);
+    }).then(result => result.draftId);
+    saving.current = pending;
+    try {
+      const newId = await pending;
+      storedDraftId.current = newId;
+      setDraftId(newId);
+      fieldsRef.current.draftId = newId;
+      setSavedAt(Date.now());
+      dirtyRef.current = revision.current !== version;
+      if (mounted.current && useUi.getState().composer) set({ composerDirty: dirtyRef.current, editingDraftId: newId });
+      return newId;
+    } finally {
+      saving.current = null;
+    }
+  }, [set]);
 
-  // Auto-save every 3s while dirty.
+  // Serialize the draft after a pause, outside the typing path.
   useEffect(() => {
     const t = setInterval(() => {
-      if (dirtyRef.current && !sending) void saveDraft();
-    }, 3000);
+      if (sender && dirtyRef.current && !sending && !saving.current && Date.now() - lastEditAt.current >= 1250)
+        void saveDraft().catch(() => undefined);
+    }, 1000);
     return () => clearInterval(t);
-  }, [saveDraft, sending]);
+  }, [saveDraft, sending, sender]);
 
   // Focus: recipients for new/forward, body for replies.
   useEffect(() => {
-    if (state.mode === "reply" || state.mode === "reply_all") {
+    if (!state.passive && (state.mode === "reply" || state.mode === "reply_all") &&
+      !document.activeElement?.closest(".co-composer")) {
       bodyRef.current?.focusStart();
     }
     // new/forward: RecipientField autoFocus handles it
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [state.passive]);
 
   const doSend = useCallback(
     async (opts: { sendAt?: number; markDone?: boolean; instant?: boolean } = {}) => {
       const f = fieldsRef.current;
+      if (!sender) {
+        pushToast({ kind: "error", message: t("compose:chooseMailbox") });
+        return;
+      }
+      const pendingRecipient = Array.from(
+        composerRef.current?.querySelectorAll<HTMLInputElement>("[data-mm-recipient-input]") ?? [],
+      ).find(input => input.value.trim());
+      if (pendingRecipient) {
+        pendingRecipient.focus();
+        pushToast({ kind: "error", message: t("compose:confirmRecipient") });
+        return;
+      }
+      if (chatReply && (generating || (isHtmlEmpty(stripSignature(f.body)) && !f.attachments.length))) return;
       if (f.to.length === 0) {
         pushToast({ kind: "error", message: t("compose:addRecipient"), durationMs: 3000 });
         return;
@@ -455,13 +549,15 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
         pushToast({ kind: "info", message: t("compose:forwardAttaching"), durationMs: 3000 });
         return;
       }
-      if (sending) return;
+      if (sendingRef.current || aiPending || proofPending || teamsPending) return;
+      sendingRef.current = true;
+      setRepliesMenu(null);
       setSending(true);
       // Play the "whoosh" synchronously on the user's send gesture - webviews
       // block audio started later from an async callback (no user activation).
       playSound("send");
       try {
-        const id = await saveDraft();
+        const id = await saveDraft(f);
         const sendAt = opts.instant ? Date.now() : opts.sendAt;
         const res = await call("queue_send", { args: { draftId: id, sendAt } });
         const reopen: ComposerState = {
@@ -540,14 +636,16 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
           message: t("compose:couldntSend", { error: errorMessage(err) }),
         });
       } finally {
+        sendingRef.current = false;
         setSending(false);
       }
     },
-    [saveDraft, sending, state.mode, state.replyTo, closeComposer, pushToast, t],
+    [saveDraft, sender, aiPending, generating, chatReply, proofPending, teamsPending, state.mode, state.replyTo, closeComposer, pushToast, t],
   );
 
   // Merge picked/dropped paths into the attachment list, skipping dupes.
   const stageAttachmentPaths = (paths: string[]) => {
+    if (sendingRef.current) return;
     setAttachments((cur) => [
       ...cur,
       ...paths
@@ -559,6 +657,7 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
 
   // Stage files to attach; the backend reads them from disk at dispatch time.
   const attachFiles = useCallback(async () => {
+    if (sendingRef.current) return;
     if (MOCK_MODE) {
       // fake picker: add one mock file chip
       setAttachments((cur) => [
@@ -592,9 +691,19 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
   // since there's no real Tauri webview to subscribe to.
   useEffect(() => {
     if (MOCK_MODE) return;
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     void getCurrentWebview()
       .onDragDropEvent((event) => {
+        if (disposed) return;
+        if (event.payload.type !== "leave" && useUi.getState().composer?.passive) {
+          const { x, y } = event.payload.position;
+          const target = document.elementFromPoint(x / window.devicePixelRatio, y / window.devicePixelRatio);
+          if (!target?.closest(".co-composer")) {
+            setDragOver(false);
+            return;
+          }
+        }
         if (event.payload.type === "drop") {
           setDragOver(false);
           stageAttachmentPaths(event.payload.paths);
@@ -605,9 +714,13 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
         }
       })
       .then((fn) => {
-        unlisten = fn;
+        if (disposed) fn();
+        else unlisten = fn;
       });
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -633,13 +746,49 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
   // "Write with AI": Enter runs ai_draft, result replaces the body.
   const voiceOn = aiVoice ?? aiSettings?.voiceDrafting ?? false;
 
+  const generateReply = async () => {
+    const parent = state.replyTo;
+    if (!parent || generating || aiPending || proofPending || sendingRef.current) return;
+    const request = ++generation.current;
+    const version = revision.current;
+    const original = fieldsRef.current.body;
+    setGenerating(true);
+    try {
+      const account = accounts?.find(a => a.id === parent.accountId);
+      const signature = (activeSig?.html ?? "").trim();
+      const result = (await call("ai_draft", {
+        threadId:parent.threadId, replyToMessageId:parent.id, currentDraft:null,
+        instruction:"Draft a concise reply to the selected email, using the latest relevant facts in the thread. Address its questions. Do not invent facts, decisions, promises or completed work. Ask for clarification when needed.",
+        senderName:account?.displayName || account?.email || null, voice:voiceOn,
+        hasSignature:!!signature,
+      })).trim();
+      if (!mounted.current || request !== generation.current) return;
+      if (version !== revision.current || original !== fieldsRef.current.body) {
+        pushToast({kind:"info", message:t("compose:dock.generationChanged")});
+        return;
+      }
+      if (!result) throw new Error(t("compose:dock.emptyGeneration"));
+      setAiPrevBody(original);
+      setAiLastRun(null);
+      setAiActions([]);
+      setBody(replaceSignature(textToHtml(signature ? stripTrailingSignoff(result) : result), signature));
+      markDirty();
+      requestAnimationFrame(() => bodyRef.current?.focus());
+    } catch (err) {
+      if (mounted.current && request === generation.current) pushToast({kind:"error",message:errorMessage(err)});
+    } finally {
+      if (mounted.current && request === generation.current) setGenerating(false);
+    }
+  };
+
   // With text already in the body the bar edits it ("Edit with AI"): the
   // current draft is sent separately so the model revises it rather than
   // re-expanding. Empty bodies get a fresh draft. Tokens stream straight into
   // the body; once done, a typed follow-up pass may suggest a calendar event.
   const runAiDraft = useCallback(async (rawInstruction: string, baseBody?: string) => {
     const instruction = rawInstruction.trim();
-    if (!instruction || aiPending) return;
+    if (sendingRef.current || generating || proofPending || !instruction || aiPending) return;
+    bodyBeforeStream.current = fieldsRef.current.body;
     setAiPending(true);
     setAiActions([]);
     const base = baseBody ?? fieldsRef.current.body;
@@ -655,7 +804,7 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
       setBody(replaceSignature(textToHtml(streamed.trimStart()), sigHtml));
     };
     const unlisten = await subscribeEvent("ai:draft:token", (e) => {
-      if (e.requestId !== requestId) return;
+      if (e.requestId !== requestId || !mounted.current) return;
       if (!streamed) {
         // First token: swap the instruction bar for the live result row.
         setAiPrevBody((prev) => prev ?? base);
@@ -679,6 +828,7 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
         requestId,
       });
       if (frame) cancelAnimationFrame(frame);
+      if (!mounted.current) return;
       setAiPrevBody((prev) => prev ?? base);
       setAiLastRun({ instruction, base });
       // The model is told to skip its own sign-off, but strip any stray
@@ -705,10 +855,11 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
       pushToast({ kind: "error", message: errorMessage(err) });
     } finally {
       unlisten();
+      bodyBeforeStream.current = null;
       setAiPending(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [aiPending, aiPrevBody, accounts, state.replyTo, pushToast, voiceOn, activeSig]);
+  }, [aiPending, generating, proofPending, aiPrevBody, accounts, state.replyTo, pushToast, voiceOn, activeSig]);
 
   /** Open the event form prefilled from an AI suggestion, inviting the
    *  draft's recipients. */
@@ -732,16 +883,29 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
   // restore bar undoes it. HTML formatting is preserved by the prompt.
   const runProofread = useCallback(async () => {
     const cur = fieldsRef.current.body;
-    if (isHtmlEmpty(cur) || proofPending) return;
+    if (sendingRef.current || generating || aiPending || isHtmlEmpty(cur) || proofPending) return;
     setProofPending(true);
     try {
       const fixed = (await call("ai_proofread", { body: cur })).trim();
+      if (fieldsRef.current.body !== cur) {
+        pushToast({kind:"info",message:t("compose:proofreadChanged")});
+        return;
+      }
       if (fixed && fixed !== cur) {
         setAiPrevBody((prev) => prev ?? cur);
         setAiLastRun(null);
         // Plain-text answers (model stripped the markup) are re-encoded;
         // decode first so entities from the HTML input don't double-escape.
-        setBody(/<[a-z][^>]*>/i.test(fixed) ? fixed : textToHtml(decodeEntities(fixed)));
+        const parsed = document.createElement("template");
+        const source = document.createElement("template");
+        parsed.innerHTML = fixed;
+        source.innerHTML = cur;
+        // The provider may change text only. Reuse the draft's original DOM and
+        // attributes whenever its structure matches, otherwise insert plain text.
+        const originalNodes = [...source.content.querySelectorAll("*")];
+        const revisedNodes = [...parsed.content.querySelectorAll("*")];
+        const sameMarkup = originalNodes.length === revisedNodes.length && originalNodes.every((node,i)=>node.cloneNode(false).isEqualNode(revisedNodes[i].cloneNode(false)));
+        setBody(sameMarkup && revisedNodes.length ? fixed : textToHtml(htmlToText(fixed)));
         markDirty();
       } else {
         pushToast({ kind: "info", message: t("compose:proofreadClean"), durationMs: 2500 });
@@ -752,7 +916,7 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
       setProofPending(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [proofPending, pushToast, t]);
+  }, [aiPending, generating, proofPending, pushToast, t]);
 
   // Teams meetings are a Microsoft-Graph feature: only offer the button on
   // Microsoft accounts.
@@ -762,7 +926,7 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
   // "Teams meeting": mint an online meeting via Graph and drop the join link
   // into the body. First use may open the browser for one-time consent.
   const createTeamsMeeting = useCallback(async () => {
-    if (teamsPending) return;
+    if (sendingRef.current || teamsPending) return;
     setTeamsPending(true);
     try {
       const f = fieldsRef.current;
@@ -803,6 +967,7 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
   // Keyboard bridge: Cmd+Enter etc. arrive via the shared command registry.
   useEffect(() => {
     return onComposerAction((action, text) => {
+      if (sendingRef.current || useUi.getState().composer?.passive) return;
       if (action === "send") void doSend();
       else if (action === "send_done") void doSend({ markDone: true });
       else if (action === "send_later") setSendLaterOpen(true);
@@ -884,38 +1049,136 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
   };
 
   const saveAndClose = async () => {
-    await saveDraft();
-    void queryClient.invalidateQueries({ queryKey: ["threads"] });
-    void queryClient.invalidateQueries({ queryKey: ["thread"] });
-    closeComposer();
-    pushToast({ kind: "info", message: t("compose:draftSaved"), durationMs: 2500 });
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      await saveDraft();
+      if (dirtyRef.current) return;
+      void queryClient.invalidateQueries({ queryKey: ["threads"] });
+      void queryClient.invalidateQueries({ queryKey: ["thread"] });
+      closeComposer();
+      pushToast({ kind: "info", message: t("compose:draftSaved"), durationMs: 2500 });
+    } catch (err) {
+      pushToast({ kind: "error", message: errorMessage(err) });
+    } finally {
+      sendingRef.current = false;
+      if (mounted.current) setSending(false);
+    }
   };
 
+  const parkReply = async () => {
+    const parent = state.replyTo;
+    if (!parent || sendingRef.current) return;
+    if (!dirtyRef.current && !storedDraftId.current && !state.initial && !saving.current && bodyBeforeStream.current === null) {
+      if (useUi.getState().composer === state) closeComposer();
+      return;
+    }
+    sendingRef.current = true;
+    const interruptedStream = bodyBeforeStream.current;
+    const f = { ...fieldsRef.current, body:interruptedStream ?? fieldsRef.current.body };
+    const snapshot: ComposerState = {
+      mode:state.mode, accountId:f.accountId, replyTo:parent, draftId:storedDraftId.current ?? undefined,
+      initial:{ to:f.to, cc:f.cc, bcc:f.bcc, subject:f.subject, bodyHtml:f.body, attachments:f.attachments, quoteRemoved:f.quoteRemoved },
+    };
+    const ui = useUi.getState();
+    const threadId = parent.threadId;
+    // Detach synchronously. A rapid return can request a reopen while the saved ID
+    // and attachment staging paths are in flight, without mounting a second editor.
+    ui.set({ minimizedReplies:{...ui.minimizedReplies, [threadId]:{...snapshot, saving:true}},
+      ...(ui.composer === state ? {composer:null, composerDirty:false, composerConfirmOpen:false, editingDraftId:null} : {}) });
+    let failed = false;
+    let attachments = f.attachments;
+    try {
+      if (saving.current) await saving.current;
+      if (dirtyRef.current || interruptedStream !== null) await saveDraft(f);
+      const id = storedDraftId.current;
+      if (id != null && attachments.length) attachments = (await call("get_draft", { draftId:id })).attachments;
+    } catch (err) {
+      failed = true;
+      pushToast({kind:"error", message:t("compose:dock.saveFailed", {detail:errorMessage(err)})});
+    } finally {
+      const current = useUi.getState();
+      const pending = current.minimizedReplies[threadId];
+      if (pending?.saving) {
+        const saved = { ...snapshot, draftId:storedDraftId.current ?? undefined, initial:{...snapshot.initial,attachments,unsaved:failed} };
+        current.set({ minimizedReplies:{...current.minimizedReplies, [threadId]:saved} });
+        if (current.openThreadId === threadId && !current.calendarScreen && !current.composer) {
+          if (pending.reopen) current.openComposer(pending.reopen);
+        }
+      }
+    }
+  };
+
+  // A sidebar or back action can leave an open reply without first using its fold button.
+  // Park it before the reader unmounts so the next thread can open its own composer.
+  useLayoutEffect(() => {
+    if (!chatReply) return;
+    return useUi.subscribe((next, prev) => {
+      if (prev.composer === state && prev.openThreadId === state.replyTo?.threadId &&
+        (next.openThreadId !== prev.openThreadId || (next.calendarScreen && !prev.calendarScreen))) {
+        void parkReply();
+      }
+    });
+  });
+
+  const addressees = [...to, ...cc, ...bcc];
+  const activateReply = () => {
+    const ui = useUi.getState();
+    if (ui.composer?.passive && ui.composer.replyTo?.threadId === state.replyTo?.threadId)
+      ui.set({composer:{...ui.composer,passive:false}});
+  };
+  const toggleTools = () => {
+    setToolsOpen(!toolsOpen);
+    setRepliesMenu(null);
+    setQuoteOpen(false);
+  };
+
+  const senderBadge = sender && <MailboxBadge mailbox={{
+    email: sender.email, name: accountShortName(sender, aiSettings?.accountShortNames),
+    color: accountColor(sender, aiSettings?.accountColors),
+  }} />;
   const accountSelect = (
-    <select
-      value={accountId}
+    <label className="mm-compose-from">
+      <span>{t("compose:sendingMailbox")}</span>
+      <select
+      value={sender ? accountId : 0}
+      disabled={state.mode !== "new"}
+      autoFocus={state.mode === "new" && !sender}
+      aria-label={t("compose:sendingMailbox")}
       onChange={(e) => {
-        setAccountId(Number(e.target.value));
-        markDirty();
+        const chosen = accounts?.find(account => account.id === Number(e.target.value));
+        if (!chosen) return;
+        setAccountId(chosen.id);
+        setSelectedEmail(chosen.email);
+        if (storedDraftId.current !== null || dirtyRef.current || subject || !bodyEmpty ||
+          to.length || cc.length || bcc.length || attachments.length) markDirty();
       }}
-      className="shrink-0 cursor-pointer bg-transparent text-right text-sm text-ink-faint outline-none hover:text-ink-muted"
+      className="mm-sender-select"
     >
+      <option value={0} disabled>{t("compose:chooseMailbox")}</option>
       {(accounts ?? []).map((a) => (
         <option key={a.id} value={a.id}>
-          {a.email}
+          {accountShortName(a, aiSettings?.accountShortNames)} · {a.email}
         </option>
       ))}
-    </select>
+      </select>
+    </label>
   );
 
   return (
     <div
+      ref={composerRef}
       className={
         inline
           ? "co-composer co-fade-in border border-hairline bg-bg1"
           : "co-composer co-fade-in min-h-0 flex-1 overflow-y-auto px-6 pt-6 pb-24"
       }
       style={inline ? { boxShadow: "var(--elev-card)" } : undefined}
+      inert={sending}
+      data-expanded={chatReply ? toolsOpen : undefined}
+      onFocusCapture={chatReply ? activateReply : undefined}
+      onClickCapture={chatReply ? activateReply : undefined}
     >
       {/* New messages float as a card on the canvas, matching the inline reply composer. */}
       <div
@@ -941,7 +1204,32 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
 
         {/* fields */}
         <div className="flex flex-col">
-          {inline && (
+          {chatReply && state.replyTo && <>
+            <div className="mm-dock-heading">
+              <button type="button" className="mm-dock-quote" onClick={chatReply.jump} title={t("thread:chat.goParent")}>
+                <b>↩ {addressName(state.replyTo.from)}</b><span>{chatReply.excerpt}</span>
+              </button>
+              <button type="button" className="mm-fold-reply" onClick={toggleTools} aria-expanded={toolsOpen}>
+                <Icon name={toolsOpen ? "chevronDown" : "chevronUp"} size={14}/>
+                {t(toolsOpen ? "compose:dock.collapse" : "compose:dock.expand")}
+              </button>
+            </div>
+            <div className="mm-dock-route">
+              <select aria-label={t("compose:replyMode")} value={state.mode} disabled={aiPending}
+                onChange={e => set({composer:{...state, passive:false, mode:e.target.value === "reply_all" ? "reply_all" : "reply"}})}>
+                {(["reply","reply_all"] as const).map(mode => <option key={mode} value={mode}>{t("compose:modeTitles."+mode)}</option>)}
+              </select>
+              {senderBadge}
+              <span aria-hidden="true">→</span>
+              <button type="button" className="mm-dock-addresses" aria-expanded={addressesOpen}
+                title={t("compose:dock.addresses")} onClick={()=>setAddressesOpen(!addressesOpen)}>
+                <span>{addressees[0] ? addressName(addressees[0]) : t("compose:addRecipient")}</span>
+                {addressees.length > 1 && <b>+{addressees.length - 1}</b>}<Icon name="chevronDown" size={12}/>
+              </button>
+            </div>
+            {addressesOpen && <div className="mm-dock-from">{t("compose:sendingMailbox")} · {sender?.email}</div>}
+          </>}
+          {inline && !chatReply && (
             <div className="flex items-baseline gap-1.5 pb-1.5">
               {/* Superhuman-style draft header: green "Draft" + muted recipients. */}
               <span className="text-md font-semibold text-ok">{t("compose:draftLabel")}</span>
@@ -954,7 +1242,7 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
               {accountSelect}
             </div>
           )}
-          <div className="flex items-start gap-2">
+          {(!chatReply || addressesOpen) && <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1">
               <RecipientRow
                 to={to}
@@ -973,20 +1261,22 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
                   markDirty();
                 }}
                 showCc={showCc}
-                autoFocusTo={state.mode === "new" || state.mode === "forward"}
-                suggestAccountId={aiSettings?.contactSuggestAllAccounts ? undefined : accountId}
+                showBcc={!chatReply || showBcc}
+                autoFocusTo={!!sender && (state.mode === "new" || state.mode === "forward")}
+                  suggestAccountId={sender?.id}
+                  suggestAccountEmail={sender?.email}
               />
             </div>
-            {!showCc && (
+            {(!showCc || (chatReply && !showBcc)) && (
               <button
                 className="mt-2 shrink-0 text-xs text-ink-faint hover:text-accent"
-                tabIndex={-1}
-                onClick={() => setShowCc(true)}
+                aria-expanded={showCc && (!chatReply || showBcc)}
+                onClick={() => { setShowCc(true); setShowBcc(true); }}
               >
-                {t("compose:ccBcc")}
+                {t(showCc ? "compose:bcc" : "compose:ccBcc")}
               </button>
             )}
-          </div>
+          </div>}
 
           {/* Replies keep the derived "Re:" subject out of sight (thread title
               already shows it); new messages get the subject as the big title. */}
@@ -1012,7 +1302,7 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
                   <AiBadge
                     className="text-sm"
                     label={
-                      isHtmlEmpty(stripSignature(body)) ? t("compose:ai.write") : t("compose:ai.edit")
+                      bodyEmpty ? t("compose:ai.write") : t("compose:ai.edit")
                     }
                   />
                   <button
@@ -1071,7 +1361,7 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
             </div>
           )}
 
-          {aiPrevBody != null && !aiOpen && (
+          {aiPrevBody != null && !aiOpen && (!chatReply || toolsOpen) && (
             <div
               data-testid="ai-result"
               className="co-fade-in flex flex-wrap items-center gap-1.5 py-1.5 text-xs text-ink-faint"
@@ -1191,20 +1481,45 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
 
           <RichBody
             ref={bodyRef}
-            value={body}
-            onChange={(html) => {
-              setBody(html);
+            replacement={replacement}
+            accountId={sender?.id}
+            accountEmail={sender?.email}
+            onChange={(html, empty) => {
+              latestBody.current = html;
+              fieldsRef.current.body = html;
+              setBodyEmpty(empty);
               markDirty();
             }}
-            placeholder={t("compose:bodyPlaceholder", { mod: MOD_LABEL })}
-            minHeightClass={inline ? "min-h-[140px]" : "min-h-[320px]"}
+            placeholder={chatReply ? t("compose:dock.placeholder") : t("compose:bodyPlaceholder", { mod: MOD_LABEL })}
+            minHeightClass={chatReply ? "mm-dock-body" : inline ? "min-h-[140px]" : "min-h-[320px]"}
+            compactToolbar={!!chatReply && !toolsOpen}
+            toolbarExtras={chatReply && toolsOpen && <div className="mm-dock-extras">
+              <button type="button" ref={repliesTrigger} aria-haspopup="menu" aria-expanded={!!repliesMenu}
+                onClick={e => {
+                  const rect=e.currentTarget.getBoundingClientRect();
+                  setRepliesMenu(repliesMenu ? null : {x:rect.left,y:rect.bottom+3});
+                }}>{t("compose:dock.quick")} <Icon name="chevronDown" size={12}/></button>
+              {init.quote && !quoteRemoved && <button type="button" aria-expanded={quoteOpen} onClick={()=>setQuoteOpen(!quoteOpen)}>
+                {t("compose:quotedLabel")} <Icon name="chevronDown" size={12}/></button>}
+            </div>}
             expandShortcut={expandShortcut}
             onMention={addMention}
           />
 
-          {(state.mode === "reply" || state.mode === "reply_all") &&
-            (quickReplies || quickRepliesFallback) &&
-            isHtmlEmpty(stripSignature(body)) && (
+          {chatReply && repliesMenu && createPortal(<div onKeyDown={e=>{
+            if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setRepliesMenu(null); repliesTrigger.current?.focus(); }
+          }}>
+            <Popover {...repliesMenu} onClose={()=>setRepliesMenu(null)}>
+              {(quickReplies ?? [t("compose:quickReply1"),t("compose:quickReply2"),t("compose:quickReply3")]).map((s,i) =>
+                <button type="button" role="menuitem" autoFocus={i===0} className="mm-quick-option" key={s}
+                  onClick={()=>{
+                    if (sendingRef.current) return;
+                    setRepliesMenu(null);
+                    bodyRef.current?.insertText(s);
+                  }}>{s}</button>)}
+            </Popover></div>, document.body)}
+          {!chatReply && showSuggestions && (state.mode === "reply" || state.mode === "reply_all") &&
+            (quickReplies || quickRepliesFallback) && (
               <div
                 className="flex flex-wrap items-center gap-2 pb-3"
                 data-testid="quick-replies"
@@ -1232,7 +1547,7 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
               </div>
             )}
 
-          {init.quote && !quoteRemoved && (
+          {(!chatReply || (toolsOpen && quoteOpen)) && init.quote && !quoteRemoved && (
             <div className="pb-3">
               {!quoteOpen ? (
                 <button
@@ -1273,8 +1588,9 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
         </div>
 
         {/* footer */}
-        <div className="mt-1 flex shrink-0 items-center gap-3 border-t border-hairline pt-3">
-          <Button variant="primary" className="px-4" onClick={() => void doSend()} disabled={sending}>
+        <div className="mm-composer-footer mt-1 flex shrink-0 items-center gap-3 border-t border-hairline pt-3">
+          <Button variant="primary" className="mm-dock-send px-4" onClick={() => void doSend()}
+            disabled={!sender || sending || generating || aiPending || proofPending || teamsPending || (!!chatReply && bodyEmpty && !attachments.length)}>
             {t("compose:send")}
           </Button>
           <Button
@@ -1289,12 +1605,19 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
             size="sm"
             onClick={() => void runProofread()}
             busy={proofPending}
-            disabled={isHtmlEmpty(stripSignature(body))}
+            disabled={generating || aiPending || bodyEmpty}
             title={`${t("compose:proofread")} (${MOD_LABEL}⇧P)`}
           >
             {t("compose:proofread")}
           </Button>
-          {isMicrosoftAccount && (
+          {chatReply && <Button size="sm" variant="ai" busy={generating} disabled={aiPending || proofPending}
+            onClick={()=>void generateReply()} title={t("compose:dock.generateHint")}>
+            {t(generating ? "compose:dock.generating" : "compose:dock.generate")}
+          </Button>}
+          {chatReply && !toolsOpen && aiPrevBody != null && <Button size="sm" variant="ghost" onClick={restorePreviousBody}>
+            {t("compose:restorePrevious")}
+          </Button>}
+          {(!chatReply || toolsOpen) && isMicrosoftAccount && (
             <Button
               icon="video"
               onClick={() => void createTeamsMeeting()}
@@ -1304,14 +1627,14 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
               {t("compose:teamsMeeting")}
             </Button>
           )}
-          <span
+          {!chatReply && <span
             className="min-w-0 truncate whitespace-nowrap text-xs text-ink-faint"
             title={t("compose:footerHints", { mod: MOD_LABEL })}
           >
             {t("compose:footerHints", { mod: MOD_LABEL })}
-          </span>
+          </span>}
           <div className="grow" />
-          <Button
+          {(!chatReply || toolsOpen) && <Button
             variant="ghost"
             size="sm"
             icon="trash"
@@ -1319,8 +1642,8 @@ export function Composer({ state, inline }: { state: ComposerState; inline?: boo
             title={`${t("compose:discardDraft")} (${MOD_LABEL}⇧⌫)`}
           >
             {t("compose:discard")}
-          </Button>
-          {!state.initial && accountSigs.length > 0 && (
+          </Button>}
+          {(!chatReply || toolsOpen) && (!state.initial || state.previousReplyIdentity) && accountSigs.length > 0 && (
             <button
               type="button"
               aria-haspopup="menu"
@@ -1442,18 +1765,20 @@ function RecipientRow(props: {
   bcc: Address[];
   setBcc: (v: Address[]) => void;
   showCc: boolean;
+  showBcc: boolean;
   autoFocusTo: boolean;
-  /** Scope contact autocomplete to this account; undefined shows all accounts. */
+  /** Contact suggestions follow the selected sender. */
   suggestAccountId?: number;
+  suggestAccountEmail?: string;
 }) {
   const { t } = useTranslation();
   return (
     <>
-      <RecipientField label={t("compose:to")} value={props.to} onChange={props.setTo} autoFocus={props.autoFocusTo} accountId={props.suggestAccountId} />
+      <RecipientField label={t("compose:to")} value={props.to} onChange={props.setTo} autoFocus={props.autoFocusTo} accountId={props.suggestAccountId} accountEmail={props.suggestAccountEmail} />
       {props.showCc && (
         <>
-          <RecipientField label={t("compose:cc")} value={props.cc} onChange={props.setCc} accountId={props.suggestAccountId} />
-          <RecipientField label={t("compose:bcc")} value={props.bcc} onChange={props.setBcc} accountId={props.suggestAccountId} />
+          <RecipientField label={t("compose:cc")} value={props.cc} onChange={props.setCc} accountId={props.suggestAccountId} accountEmail={props.suggestAccountEmail} />
+          {props.showBcc && <RecipientField label={t("compose:bcc")} value={props.bcc} onChange={props.setBcc} accountId={props.suggestAccountId} accountEmail={props.suggestAccountEmail} />}
         </>
       )}
     </>

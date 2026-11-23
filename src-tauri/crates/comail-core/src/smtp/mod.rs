@@ -28,7 +28,16 @@ fn build_transport(
             .port(cfg.smtp_port)
     };
 
-    if crate::imap::tls_insecure() {
+    if cfg.is_most_bridge() {
+        let cert =
+            lettre::transport::smtp::client::Certificate::from_der(crate::imap::bridge_ca()?)
+                .map_err(|e| CoreError::Tls(e.to_string()))?;
+        let params = TlsParameters::builder(cfg.smtp_host.clone())
+            .add_root_certificate(cert)
+            .build()
+            .map_err(|e| CoreError::Tls(e.to_string()))?;
+        builder = builder.tls(Tls::Required(params));
+    } else if crate::imap::tls_insecure() {
         let params = TlsParameters::builder(cfg.smtp_host.clone())
             .dangerous_accept_invalid_certs(true)
             .dangerous_accept_invalid_hostnames(true)

@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { call } from "../../ipc/commands";
 import type { Address } from "../../ipc/types";
 import { addressName, isValidEmail } from "../../lib/format";
+import { Icon } from "../ui/Icon";
+import { useContactMatches } from "./useContactMatches";
 
 export function RecipientField({
   label,
@@ -10,60 +11,46 @@ export function RecipientField({
   onChange,
   autoFocus,
   accountId,
+  accountEmail,
 }: {
   label: string;
   value: Address[];
   onChange: (v: Address[]) => void;
   autoFocus?: boolean;
-  /** Scope contact suggestions to this account; undefined shows all accounts. */
+  /** Suggestions are available after the composer has a sending mailbox. */
   accountId?: number;
+  accountEmail?: string;
 }) {
   const { t } = useTranslation();
   const [input, setInput] = useState("");
-  const [suggestions, setSuggestions] = useState<Address[]>([]);
   const [cursor, setCursor] = useState(0);
   const [focused, setFocused] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Debounced contact autocomplete.
-  useEffect(() => {
-    const q = input.trim();
-    if (!q) {
-      setSuggestions([]);
-      return;
-    }
-    let cancelled = false;
-    const t = setTimeout(() => {
-      void call("list_contacts", { prefix: q, accountId, limit: 6 }).then((hits) => {
-        if (!cancelled) {
-          setSuggestions(hits.filter((h) => !value.some((v) => v.email === h.email)));
-          setCursor(0);
-        }
-      });
-    }, 150);
-    return () => {
-      cancelled = true;
-      clearTimeout(t);
-    };
-  }, [input, value, accountId]);
+  const query = input.trim();
+  const suggestions = useContactMatches(accountId, accountEmail, browsing || (focused && query) ? query : null)
+    .filter(hit => !value.some(a => a.email.toLowerCase() === hit.email.toLowerCase()));
 
   const commit = (a: Address) => {
     if (!value.some((v) => v.email.toLowerCase() === a.email.toLowerCase())) {
       onChange([...value, a]);
     }
     setInput("");
-    setSuggestions([]);
+    setBrowsing(false);
+    setCursor(0);
   };
 
-  const commitRaw = () => {
+  const commitRaw = (chooseSuggestion: boolean) => {
     const raw = input.trim().replace(/,$/, "");
-    if (!raw) return true;
-    if (suggestions[cursor]) {
-      commit(suggestions[cursor]);
-      return true;
-    }
+    if (!raw && !browsing) return true;
     if (isValidEmail(raw)) {
       commit({ name: null, email: raw });
+      return true;
+    }
+    const suggestion = suggestions[Math.min(cursor, suggestions.length - 1)];
+    if (chooseSuggestion && suggestion) {
+      commit(suggestion);
       return true;
     }
     return false;
@@ -87,13 +74,15 @@ export function RecipientField({
       ))}
       <input
         ref={inputRef}
+        data-mm-recipient-input=""
         value={input}
         autoFocus={autoFocus}
-        onChange={(e) => setInput(e.target.value)}
+        onChange={(e) => { setInput(e.target.value); setCursor(0); }}
         onFocus={() => setFocused(true)}
         onBlur={() => {
           setFocused(false);
-          commitRaw();
+          setBrowsing(false);
+          commitRaw(false);
         }}
         onKeyDown={(e) => {
           if (e.key === "ArrowDown" && suggestions.length > 0) {
@@ -102,10 +91,15 @@ export function RecipientField({
           } else if (e.key === "ArrowUp" && suggestions.length > 0) {
             e.preventDefault();
             setCursor((c) => Math.max(0, c - 1));
+          } else if (e.key === "Escape" && browsing) {
+            e.preventDefault();
+            e.stopPropagation();
+            setBrowsing(false);
           } else if (e.key === "Enter" || e.key === "," || (e.key === "Tab" && input.trim())) {
-            if (input.trim()) {
+            if (input.trim() || (browsing && suggestions.length && e.key === "Enter")) {
               e.preventDefault();
-              commitRaw();
+              e.stopPropagation();
+              commitRaw(true);
             }
           } else if (e.key === "Backspace" && input === "" && value.length > 0) {
             onChange(value.slice(0, -1));
@@ -115,10 +109,20 @@ export function RecipientField({
         placeholder={value.length === 0 ? t("compose:recipientPlaceholder") : ""}
         spellCheck={false}
       />
-      {focused && suggestions.length > 0 && (
+      {!!accountId && <button type="button" title={t("compose:addressBook")}
+        aria-label={t("compose:addressBook")} aria-expanded={browsing}
+        className="shrink-0 rounded-control p-1.5 text-ink-faint hover:bg-bg2 hover:text-ink"
+        onMouseDown={e => e.preventDefault()}
+        onClick={() => { inputRef.current?.focus(); setCursor(0); setBrowsing(!browsing); }}>
+        <Icon name="users" size={15} />
+      </button>}
+      {(browsing || (focused && suggestions.length > 0)) && (
         <div
           className="co-pop-in absolute top-full left-8 z-10 mt-1 min-w-72 rounded-card border border-hairline bg-bg1 p-1 shadow-elev-2"
         >
+          {suggestions.length === 0 && <div className="px-2.5 py-2 text-sm text-ink-muted">
+            {t("compose:addressBookSearchHint")}
+          </div>}
           {suggestions.map((s, i) => (
             <button
               key={s.email}

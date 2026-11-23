@@ -20,7 +20,7 @@ export function AddAccountCard({ onClose }: { onClose: () => void }) {
       onMouseDown={onClose}
     >
       <div
-        className="co-pop-in relative z-10 w-[420px] rounded-sheet border border-hairline bg-bg1 p-8 shadow-elev-2"
+        className="co-pop-in relative z-10 max-h-[calc(100dvh-3rem)] w-[420px] overflow-y-auto rounded-sheet border border-hairline bg-bg1 p-8 shadow-elev-2"
         onMouseDown={(e) => e.stopPropagation()}
       >
         <IconButton
@@ -35,7 +35,7 @@ export function AddAccountCard({ onClose }: { onClose: () => void }) {
         <p className="mt-1 mb-6 text-base text-ink-muted">{t("onboarding:subtitleAddAccount")}</p>
 
         {showForm ? (
-          <ImapForm onDone={onClose} onBack={() => setShowForm(false)} />
+          <ImapForm oauth={oauth} onDone={onClose} onBack={() => setShowForm(false)} />
         ) : (
           <div className="flex flex-col gap-2.5">
             <button

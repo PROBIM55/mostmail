@@ -5,6 +5,7 @@ import { participantSummary, primaryCorrespondent, relativeTime } from "../../li
 import { IconButton } from "../ui/Button";
 import { Icon, type IconName } from "../ui/Icon";
 import { Avatar } from "./Avatar";
+import { MailboxBadge } from "../common/MailboxBadge";
 
 /** Account marker shown on unified-inbox rows: edge bar color + name chip. */
 export type AccountMeta = { color: string; name: string; email: string };
@@ -74,6 +75,7 @@ function ThreadRowImpl({
       className={`co-row flex h-full cursor-default items-center gap-3 pr-6 pl-6 ${leaving ? "co-row-leaving" : arriving ? "co-row-arrive" : ""}`}
       data-selected={selected}
       data-checked={checked}
+      data-unread={unread}
       onMouseDown={onRowDown ? (e) => onRowDown(thread.id, e) : undefined}
       onClick={(e) => onRowClick(thread.id, e)}
       onContextMenu={onRowContextMenu ? (e) => onRowContextMenu(thread.id, e) : undefined}
@@ -117,21 +119,22 @@ function ThreadRowImpl({
             <Icon name="check" size={11} />
           </span>
         ) : unread ? (
-          <span className="size-2 rounded-full bg-info" />
+          <span className="mm-unread-dot" title={t("common:threadRow.unread")} aria-label={t("common:threadRow.unread")} />
         ) : thread.isStarred ? (
           <StarIcon />
         ) : (
-          <span className="size-2" />
+          <span className="size-2" title={t("common:threadRow.read")} />
         )}
       </button>
 
+      {account && <MailboxBadge mailbox={account} />}
       {avatarUi ? (
         <>
           {correspondent && (
             <Avatar address={correspondent} size={22} photo={photos} />
           )}
           <span
-            className="w-48 shrink-0 truncate text-base font-medium text-ink"
+            className="mm-correspondent truncate text-base font-medium text-ink"
           >
             {participantSummary(thread.participants, selfEmails)}
           </span>
@@ -139,9 +142,9 @@ function ThreadRowImpl({
           <span className="flex min-w-0 flex-1 items-center gap-1.5 text-base">
             {thread.isStarred && <StarIcon />}
             <LabelChips labels={thread.labels} labelMap={labelMap} />
-            <span className="shrink-0 truncate text-ink" style={{ maxWidth: "60%" }}>
+            <button type="button" className="mm-thread-subject shrink-0 truncate text-left text-ink" style={{ maxWidth: "60%" }}>
               {thread.subject}
-            </span>
+            </button>
             {thread.messageCount > 1 && (
               <span className="shrink-0 rounded border border-hairline bg-bg2 px-1 text-xs leading-[16px] text-ink-faint tabular-nums">
                 {thread.messageCount}
@@ -158,7 +161,7 @@ function ThreadRowImpl({
       ) : (
         <>
           <span
-            className="w-[220px] shrink-0 truncate text-base font-medium text-ink"
+            className="mm-correspondent truncate text-base font-medium text-ink"
           >
             {participantSummary(thread.participants, selfEmails)}
             {thread.messageCount > 1 && (
@@ -171,20 +174,13 @@ function ThreadRowImpl({
           <span className="flex min-w-0 flex-1 items-center gap-1.5 text-base">
             <LabelChips labels={thread.labels} labelMap={labelMap} />
             <span className="min-w-0 truncate">
-              <span className="text-ink">{thread.subject}</span>
+              <button type="button" className="mm-thread-subject max-w-full truncate align-bottom text-left text-ink">{thread.subject}</button>
               <span className="text-ink-faint">&ensp;{thread.snippet}</span>
             </span>
           </span>
         </>
       )}
 
-      {account && (
-        <span
-          className="co-row-meta size-[7px] shrink-0 rounded-full"
-          style={{ background: account.color }}
-          title={`${account.name} · ${account.email}`}
-        />
-      )}
 
       {!avatarUi && thread.isStarred && (unread || checked || selectionMode) && (
         // Hidden with the timestamp while the quick-action star is showing.

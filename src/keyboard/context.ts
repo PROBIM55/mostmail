@@ -456,7 +456,7 @@ export function buildCommandContext(targetsOverride?: number[]): CommandCtx {
       return state.set({ calendarScreen: false, calendarFocusDay: null });
     if (state.addAccountOpen) return state.set({ addAccountOpen: false });
     if (state.panel) return state.set({ panel: null });
-    if (state.composer) {
+    if (state.composer && !state.composer.passive) {
       if (state.composerConfirmOpen)
         return state.set({ composerConfirmOpen: false });
       if (state.composerDirty) return state.set({ composerConfirmOpen: true });
@@ -476,7 +476,7 @@ export function buildCommandContext(targetsOverride?: number[]): CommandCtx {
     const settings = queryClient.getQueryData<Settings>(["settings"]);
     void call("set_settings", {
       settings: {
-        language: "system",
+        language: "ru",
         calendarWeekStart: "monday",
         inboxUi: "classic",
         showSenderPhotos: true,
@@ -502,6 +502,7 @@ export function buildCommandContext(targetsOverride?: number[]): CommandCtx {
         aiQuickReplies: true,
         voiceDrafting: false,
         voiceProfile: "",
+        proofreadInstructions: "",
         voiceLearnedAt: 0,
         meetingNotifyLeadMinutes: 10,
         notificationsEnabled: true,
@@ -560,7 +561,7 @@ export function buildCommandContext(targetsOverride?: number[]): CommandCtx {
     ui,
     inConversation: ui.openThreadId != null,
     inSearch: ui.searchOpen,
-    composerOpen: ui.composer != null,
+    composerOpen: ui.composer != null && !ui.composer.passive,
     paletteOpen: ui.paletteOpen,
     panelOpen:
       ui.panel != null || ui.addAccountOpen || ui.attachmentPreview != null || ui.permanentDeleteTarget != null,

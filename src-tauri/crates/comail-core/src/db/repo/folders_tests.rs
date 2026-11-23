@@ -24,6 +24,30 @@ fn discover(c: &Connection, name: &str, attributes: &[&str]) -> i64 {
 }
 
 #[test]
+fn obsolete_empty_bridge_folders_are_pruned_without_deleting_cached_mail() {
+    let c = seed(false);
+    let active = discover(&c, "Active", &[]);
+    let obsolete = discover(&c, "Obsolete", &[]);
+    let retained = discover(&c, "Retain cached mail", &[]);
+    testutil::seed_message(&c, "sender@example.com", "retained", false);
+    c.execute("UPDATE messages SET folder_id=?1", params![retained])
+        .unwrap();
+    let present = ["INBOX".to_string(), "Active".to_string()]
+        .into_iter()
+        .collect();
+    assert_eq!(prune_empty_missing(&c, 1, &present).unwrap(), 1);
+    assert!(get(&c, obsolete).unwrap().is_none());
+    assert!(get(&c, active).unwrap().is_some());
+    assert!(get(&c, retained).unwrap().is_some());
+    assert_eq!(
+        c.query_row("SELECT COUNT(*) FROM messages", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+}
+
+#[test]
 fn role_selection_prefers_special_use_over_names_regardless_of_ids() {
     for role in [
         roles::TRASH,

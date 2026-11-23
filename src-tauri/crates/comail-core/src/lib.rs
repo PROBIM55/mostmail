@@ -3,12 +3,14 @@
 
 pub mod accounts;
 pub mod addr;
+mod address_books;
 pub mod ai;
 pub mod autolabel;
 pub mod avatars;
 pub mod caldav;
 pub mod calendar;
 pub mod config;
+mod conversation_headers;
 pub mod db;
 pub mod embed;
 pub mod error;
@@ -230,6 +232,7 @@ pub struct Core {
     /// Fired by `cancel_oauth` to abort a pending browser sign-in (the
     /// loopback wait otherwise blocks the UI until its 5-minute timeout).
     oauth_cancel: Arc<tokio::sync::Notify>,
+    address_book_commit: Arc<tokio::sync::Mutex<()>>,
     /// Fired by `notify_ui_ready` once the frontend has finished its startup
     /// show (the first-run intro). Account actors wait for this before
     /// touching OAuth tokens, so the OS keyring prompt never lands on top of
@@ -265,6 +268,7 @@ impl Core {
             attachment_locks: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
             embed: Arc::new(embed::EmbedState::new()),
             oauth_cancel: Arc::new(tokio::sync::Notify::new()),
+            address_book_commit: Arc::new(tokio::sync::Mutex::new(())),
             ui_ready: Arc::new(tokio::sync::Notify::new()),
             ai_router_lock: Arc::new(tokio::sync::Mutex::new(())),
             mcp: Arc::new(mcp::McpManager::default()),
@@ -433,6 +437,12 @@ impl Core {
             tracing::warn!("mcp: start failed: {e}");
         }
 
+        // Bind older installations' existing key before the UI can switch providers.
+        if let Ok(legacy) = credentials::load_async(0, Slot::AiApiKey).await
+            && !legacy.starts_with('{')
+        {
+            let _ = core.set_ai_key(legacy).await;
+        }
         Ok(core)
     }
 
@@ -558,18 +568,11 @@ impl Core {
     }
 
     pub async fn test_connection(&self, args: &AddPasswordAccountArgs) -> ConnectionTestResult {
-        let creds = imap::ImapCredentials::Password {
-            user: args.username.clone(),
-            password: args.password.clone(),
-        };
-        match imap::connect(&args.imap_host, args.imap_port, creds).await {
-            Ok(session) => {
-                imap::logout(session).await;
-                ConnectionTestResult {
-                    ok: true,
-                    error: None,
-                }
-            }
+        match Self::verify_password_connection(args).await {
+            Ok(()) => ConnectionTestResult {
+                ok: true,
+                error: None,
+            },
             Err(e) => ConnectionTestResult {
                 ok: false,
                 error: Some(e.to_ipc_json()),
@@ -577,14 +580,54 @@ impl Core {
         }
     }
 
-    pub async fn add_account_password(&self, args: AddPasswordAccountArgs) -> Result<Account> {
-        // Verify credentials before storing anything.
-        let probe = self.test_connection(&args).await;
-        if !probe.ok {
+    async fn verify_password_connection(args: &AddPasswordAccountArgs) -> Result<()> {
+        if args.email.parse::<lettre::Address>().is_err()
+            || args.username.is_empty()
+            || args.password.is_empty()
+        {
             return Err(CoreError::Auth(
-                probe.error.unwrap_or_else(|| "connection failed".into()),
+                "Email, login and application password are required".into(),
             ));
         }
+        let cfg = AccountConfig {
+            id: 0,
+            email: args.email.clone(),
+            display_name: args.display_name.clone(),
+            provider: Provider::Imap,
+            auth_kind: AuthKind::Password,
+            username: args.username.clone(),
+            imap_host: args.imap_host.clone(),
+            imap_port: args.imap_port,
+            smtp_host: args.smtp_host.clone(),
+            smtp_port: args.smtp_port,
+        };
+        let receive = async {
+            let session = imap::connect(
+                &cfg.imap_host,
+                cfg.imap_port,
+                imap::ImapCredentials::Password {
+                    user: cfg.username.clone(),
+                    password: args.password.clone(),
+                },
+            )
+            .await?;
+            imap::logout(session).await;
+            Ok::<_, CoreError>(())
+        };
+        let send = async {
+            // SMTP authenticates and issues NOOP. No message is transmitted.
+            smtp::test_connection(&cfg, &smtp::SmtpAuth::Password(args.password.clone())).await
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            tokio::try_join!(receive, send).map(|_| ())
+        })
+        .await
+        .map_err(|_| CoreError::Network("Mail server connection timed out".into()))?
+    }
+
+    pub async fn add_account_password(&self, args: AddPasswordAccountArgs) -> Result<Account> {
+        // Verify credentials before storing anything.
+        Self::verify_password_connection(&args).await?;
 
         let a = args.clone();
         let id = self
@@ -607,7 +650,12 @@ impl Core {
             })
             .await?;
 
-        credentials::store_async(id, Slot::Password, args.password.clone()).await?;
+        if let Err(error) = credentials::store_async(id, Slot::Password, args.password).await {
+            self.db
+                .write(move |db| repo::accounts::delete(db, id))
+                .await?;
+            return Err(error);
+        }
 
         let cfg = self
             .db
@@ -821,6 +869,7 @@ impl Core {
     }
 
     pub async fn remove_account(&self, account_id: i64) -> Result<()> {
+        let _book_commit = self.address_book_commit.lock().await;
         if let Some(h) = self.handles.write().await.remove(&account_id) {
             h.send(SyncCmd::Shutdown);
         }
@@ -911,6 +960,7 @@ impl Core {
 
     pub async fn get_thread(&self, thread_id: i64) -> Result<ThreadDetail> {
         let t0 = std::time::Instant::now();
+        self.recover_conversation_headers(thread_id).await?;
         let mut detail = self
             .db
             .read(move |conn| {
@@ -941,10 +991,40 @@ impl Core {
         // and the fetch itself is idempotent once the body is cached. Request
         // newest-first: the last message is the one expanded on open, so it
         // leads the batch and its body fills in first.
-        for m in detail.messages.iter().rev() {
-            if m.body_state == "none" || m.body_state == "fetching" {
-                self.request_body(m.account_id, m.id).await;
-            }
+        let missing = detail
+            .messages
+            .iter()
+            .filter(|m| matches!(m.body_state.as_str(), "none" | "fetching"));
+        let pending = missing
+            .clone()
+            .filter(|m| !m.is_read)
+            .chain(missing.rev().filter(|m| m.is_read))
+            .map(|m| (m.account_id, m.id))
+            .collect::<Vec<_>>();
+        if !pending.is_empty() {
+            let core = self.clone();
+            tokio::spawn(async move {
+                let ids = pending.iter().map(|&(_, id)| id).collect::<Vec<_>>();
+                let _ = core.db.write(move |conn| {
+                    let tx = conn.transaction()?;
+                    {
+                        let mut update = tx.prepare_cached(
+                            "UPDATE messages SET body_state='fetching' WHERE id=?1 AND body_state='none'"
+                        )?;
+                        for id in ids {
+                            update.execute([id])?;
+                        }
+                    }
+                    tx.commit()?;
+                    Ok(())
+                }).await;
+                let accounts = core.handles.read().await;
+                for (account_id, message_id) in pending {
+                    if let Some(account) = accounts.get(&account_id) {
+                        account.send(SyncCmd::FetchBody { message_id });
+                    }
+                }
+            });
         }
         let html_bytes: usize = detail
             .messages
@@ -1318,6 +1398,43 @@ impl Core {
     // ---------- actions ----------
 
     pub async fn perform_action(&self, args: PerformActionArgs) -> Result<ActionResult> {
+        // Until the Exchange adapter implements folder/flag mutations, reject
+        // them before any optimistic local update can hide a real message.
+        if !matches!(
+            args.kind,
+            ActionKind::MarkRead
+                | ActionKind::MarkUnread
+                | ActionKind::Archive
+                | ActionKind::Unarchive
+                | ActionKind::Trash
+                | ActionKind::Spam
+                | ActionKind::NotSpam
+                | ActionKind::Move
+        ) {
+            let ids = args.thread_ids.clone();
+            let bridge = self
+                .db
+                .read(move |conn| {
+                    for id in ids {
+                        let account_id: i64 = conn.query_row(
+                            "SELECT account_id FROM threads WHERE id=?1",
+                            rusqlite::params![id],
+                            |r| r.get(0),
+                        )?;
+                        if repo::accounts::get_config(conn, account_id)?
+                            .is_some_and(|c| c.is_most_bridge())
+                        {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(false)
+                })
+                .await?;
+            if bridge {
+                return Err(CoreError::ActionRejected(
+                    "Отметки, отложенные письма и безвозвратное удаление для Exchange ещё не поддерживаются в этой версии MostMail.".into()));
+            }
+        }
         if args.kind == ActionKind::DeletePermanently {
             return self.delete_trash_threads(args.thread_ids).await;
         }
@@ -1461,18 +1578,59 @@ impl Core {
             .write(move |conn| {
                 let tx = conn.transaction()?;
 
-                let drafts_folder =
-                    repo::folders::by_role(&tx, args.account_id, roles::DRAFTS)?.map(|f| f.id);
+                let drafts_folder = match repo::folders::by_role(&tx, args.account_id, roles::DRAFTS)? {
+                    Some(folder) => folder.id,
+                    None if repo::accounts::get_config(&tx, args.account_id)?
+                        .is_some_and(|config| config.is_most_bridge()) =>
+                    {
+                        // Allow composing before the first successful LIST or
+                        // while offline. The adapter exposes this same empty
+                        // virtual mailbox; draft bodies stay in this database.
+                        repo::folders::upsert(
+                            &tx, args.account_id, "Drafts", Some("/"), Some(roles::DRAFTS),
+                        )?
+                    }
+                    None => 0,
+                };
 
                 // Thread: replies join the parent's thread.
                 let thread_id = if let Some(parent_id) = args.in_reply_to_message_id {
-                    repo::messages::get_row(&tx, parent_id)?.and_then(|r| r.thread_id)
+                    let parent = repo::messages::get_row(&tx, parent_id)?;
+                    if parent.as_ref().is_some_and(|m| m.account_id != args.account_id) {
+                        return Err(CoreError::ActionRejected("Ответ должен использовать ящик исходного письма.".into()));
+                    }
+                    parent.and_then(|r| r.thread_id)
                 } else {
                     None
                 };
 
                 let draft_id = match args.draft_id {
                     Some(id) => {
+                        let (previous_account, previous_thread, local_new): (i64, Option<i64>, bool) = tx.query_row(
+                            "SELECT m.account_id, m.thread_id, m.uid IS NULL AND COALESCE(dm.mode,'')='new' AND dm.in_reply_to_message_id IS NULL
+                             FROM messages m LEFT JOIN drafts_meta dm ON dm.message_id=m.id
+                             WHERE m.id=?1 AND m.is_draft=1 AND NOT EXISTS (
+                               SELECT 1 FROM pending_actions p WHERE p.message_id=m.id AND p.kind='send' AND p.state IN ('pending','inflight'))",
+                            [id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                        )?;
+                        if previous_account != args.account_id {
+                            if !local_new || args.mode != "new" {
+                                return Err(CoreError::ActionRejected("Этот черновик привязан к исходному ящику.".into()));
+                            }
+                            let target_thread = repo::threads::create(&tx, args.account_id, None,
+                                &crate::mime::normalize_subject(&args.subject))?;
+                            tx.execute("UPDATE messages SET account_id=?2, folder_id=?3, thread_id=?4,
+                                from_addr=(SELECT email FROM accounts WHERE id=?2), from_name=NULL WHERE id=?1",
+                                rusqlite::params![id,args.account_id,drafts_folder,target_thread])?;
+                            if let Some(old) = previous_thread { repo::threads::recompute(&tx, old)?; }
+                        }
+                        if matches!(args.mode.as_str(), "reply" | "reply_all") {
+                            if thread_id.is_none() || thread_id != previous_thread {
+                                return Err(CoreError::ActionRejected("Выбранное письмо находится в другой переписке.".into()));
+                            }
+                            tx.execute("UPDATE drafts_meta SET mode=?2,in_reply_to_message_id=?3 WHERE message_id=?1",
+                                rusqlite::params![id,args.mode,args.in_reply_to_message_id])?;
+                        }
                         tx.execute(
                             "UPDATE messages SET subject = ?2, to_json = ?3, cc_json = ?4,
                                     bcc_json = ?5, date = ?6 WHERE id = ?1 AND is_draft = 1",
@@ -1504,7 +1662,7 @@ impl Core {
                         };
                         let nm = repo::messages::NewMessage {
                             account_id: args.account_id,
-                            folder_id: drafts_folder.unwrap_or(0),
+                            folder_id: drafts_folder,
                             uid: None,
                             message_id: None,
                             gm_msgid: None,
@@ -2958,7 +3116,7 @@ impl Core {
         scenario: Scenario,
     ) -> Result<ai::AiConfig> {
         let on_device = ai::apple::is_apple(&settings.ai_base_url);
-        let api_key = match credentials::load_async(0, Slot::AiApiKey).await {
+        let api_key = match Self::chat_key_for(&settings.ai_base_url).await {
             Ok(k) if !on_device => k,
             // Apple Intelligence runs on-device; local endpoints (LM Studio,
             // Ollama over http://) need no key either. Hosted ones do, so fail
@@ -3062,13 +3220,13 @@ impl Core {
             }
             _ => return None,
         };
-        let share_ai_key = match ep.provider.as_str() {
-            "openai" => settings.ai_base_url.contains("api.openai.com"),
-            _ => true,
-        };
+        let share_ai_key = url::Url::parse(&url)
+            .ok()
+            .zip(url::Url::parse(&settings.ai_base_url).ok())
+            .is_some_and(|(endpoint, chat)| endpoint.origin() == chat.origin());
         let api_key = match credentials::load_async(0, slot).await {
             Ok(k) => k,
-            Err(_) => match credentials::load_async(0, Slot::AiApiKey).await {
+            Err(_) => match Self::chat_key_for(&url).await {
                 Ok(k) if share_ai_key => k,
                 // Local custom endpoints may need no key.
                 _ if url.starts_with("http://") => String::new(),
@@ -3171,12 +3329,42 @@ impl Core {
         ))
     }
 
+    fn chat_key_origin(endpoint: &str) -> Result<String> {
+        let url = url::Url::parse(endpoint).map_err(|_| CoreError::AiNotConfigured)?;
+        let local = match url.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            Some(url::Host::Domain("localhost")) => true,
+            _ => false,
+        };
+        if url.scheme() != "https" && !(url.scheme() == "http" && local) {
+            return Err(CoreError::AiNotConfigured);
+        }
+        Ok(url.origin().ascii_serialization())
+    }
+
+    async fn chat_key_for(endpoint: &str) -> Result<String> {
+        let origin = Self::chat_key_origin(endpoint)?;
+        let saved = credentials::load_async(0, Slot::AiApiKey).await?;
+        let bound: serde_json::Value =
+            serde_json::from_str(&saved).map_err(|_| CoreError::AiNotConfigured)?;
+        if bound["origin"].as_str() != Some(origin.as_str()) {
+            return Err(CoreError::AiNotConfigured);
+        }
+        bound["key"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or(CoreError::AiNotConfigured)
+    }
+
     pub async fn set_ai_key(&self, api_key: String) -> Result<()> {
         if api_key.trim().is_empty() {
-            credentials::delete_all(0);
+            credentials::delete(0, Slot::AiApiKey);
             return Ok(());
         }
-        credentials::store_async(0, Slot::AiApiKey, api_key.trim().to_string()).await
+        let origin = Self::chat_key_origin(&self.get_settings().await?.ai_base_url)?;
+        let bound = serde_json::json!({"origin":origin,"key":api_key.trim()}).to_string();
+        credentials::store_async(0, Slot::AiApiKey, bound).await
     }
 
     /// Store (or, when empty, forget) the decision API key for one provider
@@ -3209,7 +3397,7 @@ impl Core {
             )
         } else {
             (
-                credentials::load_async(0, Slot::AiApiKey).await.is_ok()
+                Self::chat_key_for(&settings.ai_base_url).await.is_ok()
                     || settings.ai_base_url.starts_with("http://"),
                 settings.ai_model,
             )
@@ -3228,7 +3416,7 @@ impl Core {
     /// so this is available before an API key is saved.
     pub async fn ai_list_models(&self) -> Result<Vec<String>> {
         let settings = self.db.read(|conn| repo::settings::get(conn)).await?;
-        let api_key = credentials::load_async(0, Slot::AiApiKey)
+        let api_key = Self::chat_key_for(&settings.ai_base_url)
             .await
             .unwrap_or_default();
         ai::list_models(&settings.ai_base_url, &api_key).await
@@ -3342,9 +3530,10 @@ impl Core {
                 let detail = self.get_thread(tid).await?;
                 (
                     detail.thread.subject.clone(),
-                    ai::thread_context(
+                    ai::draft_thread_context(
                         &detail.messages,
                         ai::apple::context_chars(&cfg.base_url, 24_000),
+                        reply_to_message_id,
                     ),
                     ai::reply_target_line(&detail.messages, reply_to_message_id),
                 )
@@ -3427,8 +3616,16 @@ impl Core {
     /// Copy-edit a draft body (plain text or simple HTML) without changing
     /// meaning, tone, or language. Returns the corrected draft.
     pub async fn ai_proofread(&self, body: String) -> Result<String> {
-        let cfg = self.ai_config(Scenario::Draft).await?;
-        ai::chat(&cfg, ai::proofread_prompt(&body)).await
+        let settings = self.get_settings().await?;
+        let cfg = self.ai_config_from(&settings, Scenario::Draft).await?;
+        let mut messages = ai::proofread_prompt(&body);
+        if !settings.proofread_instructions.trim().is_empty() {
+            messages[0].content.push_str("\nApply these editing preferences while preserving the facts, language and formatting:\n");
+            messages[0]
+                .content
+                .push_str(settings.proofread_instructions.trim());
+        }
+        ai::chat(&cfg, messages).await
     }
 
     /// Generate a clean email signature for an account from its name and
@@ -3462,7 +3659,11 @@ impl Core {
                 "No sent emails to learn from yet. Send or sync some mail first.".into(),
             ));
         }
-        let profile = ai::chat(&cfg, ai::voice_profile_prompt(&samples)).await?;
+        let profile = ai::chat(
+            &cfg,
+            ai::apply_language(ai::voice_profile_prompt(&samples), &cfg),
+        )
+        .await?;
 
         let p = profile.clone();
         let now = now_ms();

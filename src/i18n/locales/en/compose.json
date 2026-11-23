@@ -1,4 +1,28 @@
 {
+  "chooseMailbox": "Choose a sending mailbox",
+  "addressBook": "Address book",
+  "addressBookSearchHint": "Enter a name or address to search",
+  "confirmRecipient": "Finish entering the address or choose a recipient from the list.",
+  "dock": {
+    "expand": "Expand editor",
+    "collapse": "Collapse editor",
+    "quick": "Quick replies",
+    "generate": "Generate reply",
+    "generating": "Drafting reply…",
+    "generateHint": "Draft a response to the selected message using the conversation",
+    "emptyGeneration": "The provider returned an empty reply.",
+    "generationChanged": "You edited the draft during generation. Your text was kept.",
+    "write": "Write a reply",
+    "resume": "Continue draft",
+    "minimize": "Minimize reply",
+    "placeholder": "Write your reply…",
+    "addresses": "Show or edit recipients",
+    "tools": "More tools",
+    "saveFailed": "Couldn't save the draft. {{detail}}"
+  },
+  "replyMode": "Reply recipients",
+  "proofreadChanged": "The draft changed during proofreading. Run it again to edit the current text.",
+  "sendingMailbox": "Sending mailbox",
   "draftLabel": "Draft",
   "draftTo": "to {{names}}",
   "modeTitles": {

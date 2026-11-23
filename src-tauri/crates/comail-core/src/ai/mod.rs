@@ -83,6 +83,7 @@ fn record_usage(
 pub fn ui_language_name(code: &str) -> Option<&'static str> {
     match code {
         "en" => Some("English"),
+        "ru" => Some("Russian"),
         "es" => Some("Spanish"),
         "fr" => Some("French"),
         "zh" => Some("Chinese"),
@@ -316,7 +317,18 @@ fn parse_endpoint(url: &str) -> Result<(String, u16, bool, String)> {
     let parsed = url::Url::parse(url).map_err(|e| CoreError::Other(format!("bad ai url: {e}")))?;
     let https = match parsed.scheme() {
         "https" => true,
-        "http" => false,
+        "http"
+            if matches!(parsed.host(), Some(url::Host::Domain("localhost")))
+                || matches!(parsed.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+                || matches!(parsed.host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback()) =>
+        {
+            false
+        }
+        "http" => {
+            return Err(CoreError::Other(
+                "Для удалённого провайдера ИИ требуется HTTPS.".into(),
+            ));
+        }
         s => return Err(CoreError::Other(format!("unsupported ai url scheme: {s}"))),
     };
     let host = parsed
@@ -1056,6 +1068,16 @@ pub fn clean_untrusted(text: &str) -> String {
 /// drafts are excluded, and when over budget whole oldest messages are dropped
 /// (never a mid-sentence cut) with an explicit omission marker.
 pub fn thread_context(messages: &[crate::models::MessageDetail], budget_chars: usize) -> String {
+    draft_thread_context(messages, budget_chars, None)
+}
+
+/// Keep an explicitly selected older message inside the quoted mail context even when
+/// the rest of the thread does not fit. Message numbers match `reply_target_line`.
+pub fn draft_thread_context(
+    messages: &[crate::models::MessageDetail],
+    budget_chars: usize,
+    target_id: Option<i64>,
+) -> String {
     let mut msgs: Vec<&crate::models::MessageDetail> =
         messages.iter().filter(|m| !m.is_draft).collect();
     msgs.sort_by_key(|m| m.date);
@@ -1081,23 +1103,38 @@ pub fn thread_context(messages: &[crate::models::MessageDetail], budget_chars: u
 
     // Newest messages matter most: fill the budget from the tail, then emit
     // in chronological order with a marker for whatever didn't fit.
-    let mut kept: Vec<String> = Vec::new();
-    let mut used = 0usize;
-    for rendered in msgs.iter().enumerate().map(render).rev() {
+    let target = msgs.iter().position(|m| Some(m.id) == target_id);
+    let mut kept = Vec::new();
+    let mut used = 0;
+    if let Some(i) = target {
+        let rendered = render((i, &msgs[i]));
+        used = rendered.chars().count();
+        kept.push((i, rendered));
+    }
+    for (i, m) in msgs.iter().enumerate().rev() {
+        if Some(i) == target {
+            continue;
+        }
+        let rendered = render((i, m));
         let len = rendered.chars().count();
         if !kept.is_empty() && used + len > budget_chars {
             break;
         }
         used += len;
-        kept.push(rendered);
+        kept.push((i, rendered));
     }
-    let omitted = total - kept.len();
     let mut out = String::new();
-    if omitted > 0 {
-        out.push_str(&format!("[{omitted} earlier message(s) omitted]\n\n"));
+    kept.sort_unstable_by_key(|(i, _)| *i);
+    let mut next = 0;
+    for (i, rendered) in kept {
+        if i > next {
+            out.push_str(&format!("[{} earlier message(s) omitted]\n\n", i - next));
+        }
+        out.push_str(&rendered);
+        next = i + 1;
     }
-    for rendered in kept.iter().rev() {
-        out.push_str(rendered);
+    if next < total {
+        out.push_str(&format!("[{} later message(s) omitted]\n", total - next));
     }
     out
 }
@@ -2034,6 +2071,9 @@ mod tests {
     ) -> crate::models::MessageDetail {
         crate::models::MessageDetail {
             id,
+            internet_message_id: None,
+            reply_parent_mid: None,
+            draft_parent_id: None,
             thread_id: 1,
             account_id: 1,
             from: crate::models::Address {
@@ -2121,6 +2161,28 @@ mod tests {
         assert!(ctx.starts_with("[1 earlier message(s) omitted]"));
         assert!(ctx.contains("recent question"));
         assert!(!ctx.contains("old old"));
+    }
+
+    #[test]
+    fn draft_keeps_the_selected_question_and_recent_context() {
+        let msgs = vec![
+            msg(1, 1000, "a@example.test", false, false, "original question"),
+            msg(
+                2,
+                2000,
+                "b@example.test",
+                false,
+                false,
+                &"middle ".repeat(100),
+            ),
+            msg(3, 3000, "a@example.test", false, false, "latest decision"),
+        ];
+        let context = draft_thread_context(&msgs, 300, Some(1));
+        assert!(
+            context.find("original question").unwrap() < context.find("latest decision").unwrap()
+        );
+        assert!(context.contains("1 earlier message(s) omitted"));
+        assert!(!context.contains("middle middle"));
     }
 
     #[test]

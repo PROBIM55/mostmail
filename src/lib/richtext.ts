@@ -15,10 +15,16 @@ const ENTITIES: Record<string, string> = {
 };
 
 export function decodeEntities(s: string): string {
+  const numeric = (value: string, radix: number) => {
+    const code = Number.parseInt(value, radix);
+    return code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
+      ? String.fromCodePoint(code) : "\uFFFD";
+  };
   return s
-    .replace(/&(amp|lt|gt|quot|#39|apos|nbsp);/g, (m) => ENTITIES[m] ?? m)
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)));
+    .replace(/&(amp|lt|gt|quot|#39|apos|nbsp|#\d+|#x[\da-f]+);/gi, (match, entity: string) => {
+      if (entity.startsWith("#")) return /^#x/i.test(entity) ? numeric(entity.slice(2), 16) : numeric(entity.slice(1), 10);
+      return ENTITIES[match] ?? match;
+    });
 }
 
 export function escapeHtml(s: string): string {

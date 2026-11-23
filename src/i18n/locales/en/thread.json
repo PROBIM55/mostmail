@@ -1,4 +1,18 @@
 {
+  "newMessages": "New messages",
+  "chat": {
+    "images":"View embedded images",
+    "title":"Chat","letters":"Emails","view":"Conversation view","me":"You","addresses":"Recipients",
+    "replyTo":"Reply to · {{name}}","goParent":"Go to original message","backReply":"Back to reply",
+    "missing":"The original message is outside this conversation","quoteOnly":"This message contains only a quotation.","rich":"Open the original to see this content.",
+    "original":"Original","closeOriginal":"Close original","more":"Read more","less":"Show less"
+  },
+  "navigation": "Conversation navigation",
+  "jumpMessage": "Jump to message",
+  "expandAll": "Expand all",
+  "collapseAll": "Collapse all",
+  "participants": "Participants",
+  "collapseMessage": "Collapse message",
   "verificationCode": {
     "found": "Verification code",
     "copy": "Copy code",

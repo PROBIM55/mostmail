@@ -3,12 +3,13 @@
 
 use crate::error::{CoreError, Result};
 
-const SERVICE: &str = "comail";
+const SERVICE: &str = "mostmail-desktop";
 
 pub enum Slot {
     Password,
     RefreshToken,
     AccessToken,
+    GoogleContactsRefreshToken,
     /// App-level AI API key (stored under account id 0).
     AiApiKey,
     /// Generic-CalDAV app password (Google CalDAV reuses the OAuth tokens).
@@ -30,6 +31,7 @@ impl Slot {
             Slot::Password => "password",
             Slot::RefreshToken => "refresh_token",
             Slot::AccessToken => "access_token",
+            Slot::GoogleContactsRefreshToken => "google_contacts_refresh_token",
             Slot::AiApiKey => "ai_api_key",
             Slot::CaldavPassword => "caldav_password",
             Slot::McpToken => "mcp_token",
@@ -204,6 +206,7 @@ pub fn delete_all(account_id: i64) {
         Slot::RefreshToken,
         Slot::AccessToken,
         Slot::CaldavPassword,
+        Slot::GoogleContactsRefreshToken,
     ] {
         if let Ok(e) = entry(account_id, &slot) {
             let _ = e.delete_credential();

@@ -1209,7 +1209,33 @@ async fn send_action(
         message_id_domain: &domain,
         attachments,
     };
-    let (msg_id, raw) = crate::mime::build_message(&out)?;
+    let operation_id = if config.is_most_bridge() {
+        let action_id = action.id;
+        Some(ctx.db.write(move |conn| {
+            let existing: Option<String> = conn.query_row(
+                "SELECT json_extract(payload,'$.mostMailOperationId') FROM pending_actions WHERE id=?1",
+                rusqlite::params![action_id], |row| row.get(0))?;
+            if let Some(id) = existing { return Ok(id); }
+            let id = format!("{:032x}", rand::random::<u128>());
+            conn.execute("UPDATE pending_actions SET payload=json_set(payload,'$.mostMailOperationId',?1) WHERE id=?2",
+                rusqlite::params![id,action_id])?;
+            Ok(id)
+        }).await?)
+    } else {
+        None
+    };
+    let stable_id = operation_id
+        .as_ref()
+        .map(|id| format!("<mostmail.{id}@{domain}>"));
+    let (msg_id, mut raw) = crate::mime::build_message_with_id(&out, stable_id.as_deref())?;
+    if let Some(id) = operation_id {
+        // Stable across queue retries even though build_message regenerates
+        // Date/Message-ID. The bridge never submits one operation twice.
+        let operation = format!("X-MostMail-Operation-ID: {id}\r\n");
+        let mut tagged = operation.into_bytes();
+        tagged.extend_from_slice(&raw);
+        raw = tagged;
+    }
     tracing::debug!(
         account_id = config.id,
         draft_id,
@@ -1254,7 +1280,7 @@ async fn send_action(
     tracing::info!(account_id = config.id, "smtp send: accepted by server");
 
     // Append to Sent (Gmail does this automatically).
-    if config.provider != Provider::Gmail {
+    if config.provider != Provider::Gmail && !config.is_most_bridge() {
         let sent = ctx
             .db
             .read({
@@ -1302,9 +1328,10 @@ async fn send_action(
             let sent_at = now_ms();
             tx.execute(
                 "UPDATE messages SET is_draft = 0, is_outgoing = 1, is_read = 1,
-                        message_id = ?2, folder_id = COALESCE(?3, folder_id), uid = NULL, date = ?4
+                        message_id = ?2, folder_id = COALESCE(?3, folder_id), uid = NULL, date = ?4,
+                        reply_parent_mid = ?5
                  WHERE id = ?1",
-                rusqlite::params![draft_id, msg_id_bare, sent_folder_id, sent_at],
+                rusqlite::params![draft_id, msg_id_bare, sent_folder_id, sent_at, in_reply_to],
             )?;
             for a in &sent_to {
                 repo::contacts::harvest(&tx, account_id, a, true, sent_at)?;

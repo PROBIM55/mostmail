@@ -1,8 +1,8 @@
 // i18n bootstrap. Import once from main.tsx before rendering <App/>.
 //
 // Locales are auto-discovered from ./locales/<lng>/*.json at build time - no
-// per-language wiring here. English is bundled eagerly for instant first paint;
-// every other language is code-split and fetched on demand the first time it's
+// per-language wiring here. Russian and the English fallback are bundled eagerly;
+// other languages are code-split and fetched on demand the first time they're
 // selected, so the initial download stays flat no matter how many languages
 // exist. Adding a language = drop a ./locales/<code>/ folder (mirroring en/),
 // add its endonym in SettingsPanel's LANGUAGE_NAMES, and a tray_labels arm in
@@ -13,16 +13,18 @@ import { initReactI18next } from "react-i18next";
 
 type Catalog = Record<string, unknown>;
 
-// English: bundled into the main chunk (default language, needed immediately).
+// Include the default language and fallback in the first paint.
 const EN_FILES = import.meta.glob("./locales/en/*.json", {
   eager: true,
   import: "default",
 }) as Record<string, Catalog>;
 
-// Every non-English locale as a lazy loader: path -> () => Promise<catalog>.
-// Used both to enumerate available languages and to fetch a language's chunk on
-// demand. English is excluded - it's already bundled eagerly above.
-const LOCALE_LOADERS = import.meta.glob(["./locales/*/*.json", "!./locales/en/*.json"], {
+const RU_FILES = import.meta.glob("./locales/ru/*.json", {
+  eager: true,
+  import: "default",
+}) as Record<string, Catalog>;
+
+const LOCALE_LOADERS = import.meta.glob(["./locales/*/*.json", "!./locales/en/*.json", "!./locales/ru/*.json"], {
   import: "default",
 }) as Record<string, () => Promise<Catalog>>;
 
@@ -41,7 +43,7 @@ const enBundle = buildBundle(Object.entries(EN_FILES));
 
 /** Language codes the UI can switch to - English plus every locale folder. */
 export const SUPPORTED_LANGUAGES = Array.from(
-  new Set(["en", ...Object.keys(LOCALE_LOADERS).map(lngOf)]),
+  new Set(["en", "ru", ...Object.keys(LOCALE_LOADERS).map(lngOf)]),
 ).sort();
 export type LanguageCode = string;
 
@@ -61,8 +63,8 @@ export function resolveLanguage(setting: string | null | undefined): string {
 }
 
 const initPromise = i18n.use(initReactI18next).init({
-  resources: { en: enBundle },
-  lng: "en",
+  resources: { en: enBundle, ru: buildBundle(Object.entries(RU_FILES)) },
+  lng: "ru",
   fallbackLng: "en",
   ns: NAMESPACES,
   defaultNS: "common",
@@ -70,7 +72,7 @@ const initPromise = i18n.use(initReactI18next).init({
   returnNull: false,
 });
 
-const loaded = new Set<string>(["en"]);
+const loaded = new Set<string>(["en", "ru"]);
 
 /** Fetch and register a language's catalogs (idempotent). */
 async function loadLanguage(lng: string): Promise<void> {
@@ -105,8 +107,6 @@ export async function setLanguage(setting: string | null | undefined): Promise<v
   await i18n.changeLanguage(lng);
 }
 
-// Apply the OS/browser-resolved language once init settles; a later
-// settings-driven setLanguage() call refines this to the persisted choice.
-void initPromise.then(() => setLanguage(SYSTEM_LANGUAGE));
+void initPromise;
 
 export default i18n;

@@ -8,9 +8,8 @@ import i18n, {
 } from "../../i18n";
 import { call } from "../../ipc/commands";
 import { errorMessage } from "../../ipc/errors";
-import { appVersion, checkForUpdate } from "../../ipc/updater";
+import { appVersion } from "../../ipc/updater";
 import { HEATMAP_OPACITY, heatmapLevel } from "../../lib/heatmap";
-import { useInstallUpdate } from "../../lib/useInstallUpdate";
 import type {
   AiTier,
   Settings,
@@ -76,6 +75,7 @@ import {
 /** Endonyms for the language picker - a language is named in its own language. */
 const LANGUAGE_NAMES: Record<string, string> = {
   en: "English",
+  ru: "Русский",
   es: "Español",
   fr: "Français",
   zh: "中文",
@@ -86,7 +86,7 @@ const DEFAULT_SETTINGS: Settings = {
   theme: "system",
   accentColor: DEFAULT_ACCENT,
   fontFamily: "",
-  language: "system",
+  language: "ru",
   calendarWeekStart: "monday",
   inboxUi: "classic",
   showSenderPhotos: true,
@@ -112,6 +112,7 @@ const DEFAULT_SETTINGS: Settings = {
   aiQuickReplies: true,
   voiceDrafting: false,
   voiceProfile: "",
+  proofreadInstructions: "",
   voiceLearnedAt: 0,
   meetingNotifyLeadMinutes: 10,
   notificationsEnabled: true,
@@ -510,12 +511,6 @@ export function SettingsPanel() {
       tab: "appearance",
       label: t("settings:groupByDate.label"),
       keywords: "group date today yesterday timeline headers sections",
-    },
-    {
-      tab: "compose",
-      label: t("settings:contactSuggestAllAccounts.label"),
-      keywords:
-        "contacts autocomplete suggestions recipients to account domain all",
     },
     {
       tab: "splits",
@@ -1010,18 +1005,6 @@ export function SettingsPanel() {
                 }
               />
             </SettingRow>
-            <SettingRow
-              label={t("settings:contactSuggestAllAccounts.label")}
-              hint={t("settings:contactSuggestAllAccounts.hint")}
-            >
-              <Toggle
-                label={t("settings:contactSuggestAllAccounts.label")}
-                checked={s.contactSuggestAllAccounts}
-                onChange={(contactSuggestAllAccounts) =>
-                  void updateSettings({ contactSuggestAllAccounts })
-                }
-              />
-            </SettingRow>
             </SettingsGroup>
             <SignaturesSection settings={s} />
           </>
@@ -1391,7 +1374,7 @@ const AI_PROVIDER_PRESETS: {
     id: "deepseek",
     label: "DeepSeek",
     baseUrl: "https://api.deepseek.com/v1",
-    defaultModel: "deepseek-v4.1-flash",
+    defaultModel: "deepseek-flash",
   },
   {
     id: "gemini",
@@ -1419,45 +1402,15 @@ const AI_PROVIDER_PRESETS: {
   },
 ];
 
-/** Version readout plus a manual "check for updates" against GitHub Releases. */
+/** Version readout and the public download page. */
 function AboutSection() {
   const { t } = useTranslation();
   const pushToast = useUi((s) => s.pushToast);
-  const install = useInstallUpdate();
   const [version, setVersion] = useState("");
-  const [checking, setChecking] = useState(false);
 
   useEffect(() => {
     void appVersion().then(setVersion);
   }, []);
-
-  async function onCheck() {
-    setChecking(true);
-    try {
-      const update = await checkForUpdate();
-      if (update) {
-        pushToast({
-          kind: "info",
-          message: t("settings:about.updateAvailable", {
-            version: update.version,
-          }),
-          actionLabel: t("settings:about.restartInstall"),
-          onAction: () => install(update),
-          durationMs: 30000,
-        });
-      } else {
-        pushToast({
-          kind: "info",
-          message: t("settings:about.upToDate"),
-          durationMs: 3000,
-        });
-      }
-    } catch (err) {
-      pushToast({ kind: "error", message: errorMessage(err) });
-    } finally {
-      setChecking(false);
-    }
-  }
 
   async function onOpenLogs() {
     try {
@@ -1477,8 +1430,11 @@ function AboutSection() {
           <span className="text-base tabular-nums text-ink-muted">
             {version || "…"}
           </span>
-          <Button size="sm" busy={checking} onClick={() => void onCheck()}>
-            {checking ? t("settings:about.checking") : t("settings:about.checkUpdates")}
+          <Button size="sm" onClick={() => {
+            const url = "https://github.com/PROBIM55/mostmail/releases";
+            void openUrl(url).catch(() => window.open(url, "_blank", "noopener,noreferrer"));
+          }}>
+            {t("settings:about.checkUpdates")}
           </Button>
         </div>
       </SettingRow>
@@ -2593,6 +2549,8 @@ function VoiceSection({ settings }: { settings: Settings }) {
   const pushToast = useUi((s) => s.pushToast);
   const learn = useLearnVoice();
   const [profile, setProfile] = useState(settings.voiceProfile);
+  const [editing, setEditing] = useState(settings.proofreadInstructions);
+  useEffect(()=>setEditing(settings.proofreadInstructions),[settings.proofreadInstructions]);
 
   useEffect(() => setProfile(settings.voiceProfile), [settings.voiceProfile]);
 
@@ -2612,7 +2570,14 @@ function VoiceSection({ settings }: { settings: Settings }) {
   };
 
   return (
-    <SettingsGroup title={t("settings:voice.section")}>
+    <><SettingsGroup title={t("settings:editing.section")}>
+      <label className="block text-sm text-ink-muted">{t("settings:editing.instructions")}
+        <textarea className={`${inputCls} mt-2 w-full resize-y`} rows={3} maxLength={2000} value={editing}
+          placeholder={t("settings:editing.example")}
+          onChange={event=>setEditing(event.target.value)}
+          onBlur={()=>{if(editing!==settings.proofreadInstructions)void updateSettings({proofreadInstructions:editing});}}/>
+      </label>
+    </SettingsGroup><SettingsGroup title={t("settings:voice.section")}>
       <SettingRow
         label={t("settings:voice.draftLabel")}
         hint={t("settings:voice.draftHint")}
@@ -2641,7 +2606,7 @@ function VoiceSection({ settings }: { settings: Settings }) {
               : t("settings:voice.learn")}
         </Button>
       </SettingRow>
-      {(learned || profile) && (
+      {(
         <div>
           <textarea
             value={profile}
@@ -2658,7 +2623,7 @@ function VoiceSection({ settings }: { settings: Settings }) {
           />
         </div>
       )}
-    </SettingsGroup>
+    </SettingsGroup></>
   );
 }
 
@@ -2708,7 +2673,7 @@ function OAuthField({
 
 /** Full setup guide on GitHub; packaged builds ship no docs folder. */
 const OAUTH_DOCS_URL =
-  "https://github.com/NextOSP/comail/blob/master/docs/oauth-setup.md";
+  "https://github.com/PROBIM55/mostmail/blob/main/docs/oauth-setup.md";
 
 /** In-app setup walkthrough; packaged builds have no docs folder. */
 function OAuthGuide() {

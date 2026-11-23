@@ -1436,6 +1436,8 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
         let account = repo::accounts::get(conn, account_id)?
             .ok_or_else(|| CoreError::NotFound(format!("account {account_id}")))?;
         let content = repo::messages::content_progress(conn, account_id)?;
+        let bridge = repo::accounts::get_config(conn, account_id)?
+            .is_some_and(|config| config.is_most_bridge());
         let (header_done, header_total): (i64, i64) = conn.query_row(
             "SELECT COALESCE(SUM(backfill_done), 0), COUNT(*)
              FROM folders
@@ -1473,7 +1475,7 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
                 total: header_total.max(0) as u64,
                 failed: header_failed.max(0) as u64,
             })
-        } else if content.done < content.total {
+        } else if !bridge && content.done < content.total {
             Some(SyncBackgroundProgress {
                 phase: if content.failed > 0 {
                     "retrying"
@@ -1485,7 +1487,7 @@ pub async fn status_for_account(db: &Db, account_id: i64) -> Result<SyncStatus> 
                 total: content.total,
                 failed: content.failed,
             })
-        } else if indexed < index_total {
+        } else if !bridge && indexed < index_total {
             Some(SyncBackgroundProgress {
                 phase: "indexing".into(),
                 done: indexed.max(0) as u64,
@@ -1628,11 +1630,16 @@ async fn discover_folders(
         total: 0,
     }));
     let remote = imap::list_folders(session).await?;
+    let local_bridge = config.is_most_bridge();
     let caps = crate::provider::ServerCaps::from_session(session).await?;
     let behavior = crate::provider::behavior_for(config.provider, &caps);
     let trash_hints = behavior.trash_name_hints();
     ctx.db
         .write(move |conn| {
+            if local_bridge {
+                let present = remote.iter().map(|folder| folder.name.clone()).collect();
+                repo::folders::prune_empty_missing(conn, account_id, &present)?;
+            }
             for rf in &remote {
                 let role = crate::sync::folder_map::detect_role_with_hints(rf, trash_hints);
                 if !crate::sync::folder_map::should_sync(rf, role.map(|detected| detected.role)) {
@@ -3009,6 +3016,9 @@ async fn store_headers(
                 if let Some(mid) = &parsed.message_id
                     && let Some(existing) = repo::messages::by_message_id(&tx, account_id, mid)?
                 {
+                    if let Some(parent) = parsed.reply_parent_mid.as_deref() {
+                        tx.execute("UPDATE messages SET reply_parent_mid=?2 WHERE id=?1 AND reply_parent_mid IS NULL", rusqlite::params![existing.id, parent])?;
+                    }
                     let identity_matches =
                         crate::provider::remote_key(&existing).is_some_and(|key| {
                             imap::FetchedIdentity {
@@ -3085,6 +3095,12 @@ async fn store_headers(
                     sender_addr: parsed.via.clone(),
                 };
                 let msg_id = repo::messages::insert(&tx, &nm, thread_id)?;
+                if let Some(parent) = parsed.reply_parent_mid.as_deref() {
+                    tx.execute(
+                        "UPDATE messages SET reply_parent_mid=?2 WHERE id=?1",
+                        rusqlite::params![msg_id, parent],
+                    )?;
+                }
                 if let Some(plan) = fh.mime_plan.as_ref() {
                     repo::messages::set_mime_plan(&tx, msg_id, Some(plan))?;
                     repo::messages::upsert_planned_attachments(&tx, msg_id, &plan.attachments)?;
@@ -3860,6 +3876,11 @@ fn background_body_candidates(
 /// when concurrent moves/readers make it stale. Real transport failures abort;
 /// content failures keep durable retry deadlines instead of spinning.
 async fn drain_missing_bodies(ctx: &SyncCtx, config: &AccountConfig) -> Result<()> {
+    // Exchange provides complete MIME on demand. Do not request BODYSTRUCTURE
+    // or download every attachment while the user is just listing mail.
+    if config.is_most_bridge() {
+        return Ok(());
+    }
     use std::collections::{HashSet, VecDeque};
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -4671,6 +4692,9 @@ async fn fetch_selective_content(
     uid: u32,
     allow_open_fallback: bool,
 ) -> Result<()> {
+    if config.is_most_bridge() {
+        return fetch_full_open_fallback(ctx, config, session, message_id, folder_id, uid).await;
+    }
     let mut plan = ctx
         .db
         .read(move |conn| repo::messages::mime_plan(conn, message_id))

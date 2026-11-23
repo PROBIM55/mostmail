@@ -200,7 +200,12 @@ export async function deleteDrafts(draftIds: number[]): Promise<void> {
   if (draftIds.length === 0) return;
   const gone = new Set(draftIds);
   try {
-    for (const draftId of draftIds) await call("delete_draft", { draftId });
+    for (const draftId of draftIds) {
+      await call("delete_draft", { draftId });
+      const ui = useUi.getState();
+      const entries = Object.entries(ui.minimizedReplies).filter(([,reply]) => reply?.draftId !== draftId);
+      if (entries.length !== Object.keys(ui.minimizedReplies).length) ui.set({ minimizedReplies: Object.fromEntries(entries) });
+    }
   } finally {
     queryClient.setQueriesData<ThreadDetail>({ queryKey: ["thread"] }, (detail) =>
       detail

@@ -1,198 +1,44 @@
-name: Release
+name: Windows installer
 
 on:
-  push:
-    tags:
-      - "v*.*.*"
   workflow_dispatch:
 
-jobs:
-  release:
-    name: Build & release (${{ matrix.name }})
-    permissions:
-      contents: write
-    # Gate the updater SIGNING KEY behind a protected environment. Create an
-    # environment named "release" in repo Settings -> Environments, add required
-    # reviewer(s), and store TAURI_SIGNING_PRIVATE_KEY[_PASSWORD] as *environment*
-    # secrets (not repo secrets). Then a pushed tag can't sign & ship an update
-    # until a human approves the run - so a malicious tag/commit can't reach the
-    # auto-updater on its own.
-    environment: release
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux-x64
-            runner: ubuntu-22.04
-            args: "--bundles deb,appimage"
-          - name: macos-universal
-            # macOS 26 image: its Xcode SDK ships FoundationModels, which the
-            # Apple Intelligence provider is compiled against.
-            runner: macos-26
-            # `app` produces Comail.app plus the .app.tar.gz updater artifact;
-            # without an explicit list the config's Linux-only targets apply
-            # and macOS bundles nothing.
-            # The --config overlay comes from scripts/macos-app-icon.sh (step
-            # below): tauri-bundler can't run actool on Icon.icon reliably, so
-            # the icon is precompiled and shipped as Assets.car.
-            args: "--target universal-apple-darwin --bundles app,dmg --config src-tauri/gen/app-icon/tauri.icon.conf.json"
-          - name: windows-x64
-            runner: windows-latest
-            # NSIS setup.exe only: one installer per OS keeps the release
-            # assets clean, and the updater prefers nsis anyway.
-            args: "--bundles nsis"
+permissions:
+  contents: read
 
-    runs-on: ${{ matrix.runner }}
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bundle:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    env:
+      CARGO_BUILD_JOBS: "2"
     steps:
       - uses: actions/checkout@v5
-        with:
-          # Full history + tags so the changelog step can diff against the
-          # previous release tag.
-          fetch-depth: 0
-
-      # Bullet-list changelog from commit subjects since the previous tag.
-      # Merge commits are skipped; the very first tag lists all history. On
-      # workflow_dispatch (no tag) the list is left empty.
-      - name: Generate changelog
-        id: changelog
-        shell: bash
-        run: |
-          set -euo pipefail
-          log=""
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            tag="$GITHUB_REF_NAME"
-            prev="$(git describe --tags --abbrev=0 "${tag}^" 2>/dev/null || true)"
-            range="${prev:+${prev}..}${tag}"
-            # Strip redundant "vX.Y.Z: " prefixes from commit subjects.
-            log="$(git log --no-merges --pretty='- %s' "$range" \
-              | sed -E 's/^- v[0-9]+\.[0-9]+\.[0-9]+: /- /')"
-          fi
-          {
-            echo "body<<__CHANGELOG__"
-            echo "$log"
-            echo "__CHANGELOG__"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Install Linux system deps
-        if: matrix.runner == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev patchelf \
-            libssl-dev libdbus-1-dev build-essential curl wget file pkg-config
-
       - uses: pnpm/action-setup@v6
-
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
-
       - uses: dtolnay/rust-toolchain@stable
-
-      - name: Add macOS universal targets
-        if: matrix.runner == 'macos-26'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          key: ${{ matrix.name }}
-
-      - name: Install frontend deps
-        run: pnpm install --frozen-lockfile
-
-      # --- Apple code signing + notarization (macOS only) -------------------
-      # OFF by default: the macOS .app is ad-hoc signed, which builds fine.
-      # To enable real signing: obtain the cert + secrets (see
-      # src-tauri/CODESIGNING.md), add them as repo secrets, then set the
-      # repository VARIABLE `ENABLE_APPLE_SIGNING` to `true`
-      # (Settings -> Secrets and variables -> Actions -> Variables).
-      #
-      # This is a separate step (not `env:` on tauri-action) on purpose: an
-      # `env:` entry that resolves to '' is still SET, and tauri treats a set
-      # APPLE_CERTIFICATE as "sign with this", imports an empty cert, and the
-      # whole build dies with "failed to import keychain certificate". Writing
-      # to $GITHUB_ENV only when enabled leaves the variables truly unset
-      # otherwise. Validate secrets cheaply with the "Check Apple signing
-      # secrets" workflow before tagging.
-      - name: Enable Apple code signing
-        if: matrix.runner == 'macos-26' && vars.ENABLE_APPLE_SIGNING == 'true'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm tauri build --bundles nsis
+      - name: Check and hash the installer
+        shell: pwsh
         run: |
-          {
-            echo "APPLE_CERTIFICATE<<__CERT__"
-            echo "${{ secrets.APPLE_CERTIFICATE }}"
-            echo "__CERT__"
-            echo "APPLE_CERTIFICATE_PASSWORD<<__PW__"
-            echo "${{ secrets.APPLE_CERTIFICATE_PASSWORD }}"
-            echo "__PW__"
-            echo "APPLE_SIGNING_IDENTITY=${{ secrets.APPLE_SIGNING_IDENTITY }}"
-            echo "APPLE_ID=${{ secrets.APPLE_ID }}"
-            echo "APPLE_PASSWORD<<__APW__"
-            echo "${{ secrets.APPLE_PASSWORD }}"
-            echo "__APW__"
-            echo "APPLE_TEAM_ID=${{ secrets.APPLE_TEAM_ID }}"
-          } >> "$GITHUB_ENV"
-
-      - name: Precompile macOS app icon
-        if: matrix.runner == 'macos-26'
-        run: bash scripts/macos-app-icon.sh
-
-      - name: Build and release
-        uses: tauri-apps/tauri-action@v1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Fail the macOS build rather than ship without Apple Intelligence.
-          COMAIL_REQUIRE_APPLE_INTELLIGENCE: "1"
-          # Signs the updater artifacts and uploads latest.json to the release.
-          # Set these two repo secrets from the generated key (see README).
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          $files = @(Get-ChildItem src-tauri/target/release/bundle/nsis -Filter '*-setup.exe')
+          if ($files.Count -ne 1) { throw "Expected one MostMail installer, found $($files.Count)" }
+          $installer = $files[0]
+          $checksum = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$checksum  $($installer.Name)" | Set-Content -Path ($installer.FullName + ".sha256") -Encoding ascii
+      - uses: actions/upload-artifact@v5
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: "Comail ${{ github.ref_name }}"
-          releaseBody: |
-            ### What's changed
-            ${{ steps.changelog.outputs.body }}
-
-            Full release notes: [CHANGELOG.md](https://github.com/NextOSP/comail/blob/${{ github.ref_name }}/CHANGELOG.md)
-
-            ### Downloads
-            - **macOS**: `Comail_x.y.z_universal.dmg` (Apple Silicon + Intel)
-            - **Windows**: `Comail_x.y.z_x64-setup.exe`
-            - **Linux**: `Comail_x.y.z_amd64.AppImage` or `.deb`
-
-            The remaining files (`latest.json`, `.app.tar.gz`) power the built-in auto-updater; installed apps update themselves.
-          # Publish immediately instead of leaving an unpublished draft that a
-          # human must click "Publish" on. The human-review checkpoint for the
-          # signing key is the `environment: release` gate above (required
-          # reviewers approve the run before it builds/signs), so keeping the
-          # release as a draft only hid the finished binaries from users.
-          releaseDraft: false
-          prerelease: false
-          args: ${{ matrix.args }}
-
-  # Users only need one installer per OS; everything else is updater plumbing.
-  # The detached *.sig assets are safe to delete: tauri-action embeds each
-  # signature inside latest.json (the updater never fetches the .sig files).
-  # latest.json and the .app.tar.gz updater payload must stay.
-  tidy-assets:
-    name: Tidy release assets
-    needs: release
-    if: startsWith(github.ref, 'refs/tags/')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - name: Delete detached signature files
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          for asset in $(gh release view "${{ github.ref_name }}" \
-              --repo "${{ github.repository }}" \
-              --json assets -q '.assets[].name' | grep '\.sig$'); do
-            echo "deleting $asset"
-            gh release delete-asset "${{ github.ref_name }}" "$asset" \
-              --repo "${{ github.repository }}" --yes
-          done
+          name: mostmail-windows-x64
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe*
+          if-no-files-found: error

@@ -47,6 +47,13 @@ export function Sidebar({ docked = false }: { docked?: boolean }) {
   const { data: counts } = useUnreadCounts(accountFilter, open);
 
   const folderTree = useMemo(() => buildFolderTree(folders ?? []), [folders]);
+  const [foldersInitialized, setFoldersInitialized] = useState(false);
+  useEffect(() => {
+    if (!foldersInitialized && folderTree.length) {
+      setCollapsed(new Set(folderTree.map((node) => node.key)));
+      setFoldersInitialized(true);
+    }
+  }, [folderTree, foldersInitialized]);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const toggleCollapsed = (key: string) =>
     setCollapsed((cur) => {
@@ -468,6 +475,7 @@ function FolderRow({
   onToggle: () => void;
   onClick: () => void;
 }) {
+  const { t } = useTranslation();
   return (
     <button
       data-nav
@@ -486,7 +494,7 @@ function FolderRow({
           role="button"
           data-toggle
           tabIndex={-1}
-          aria-label="Toggle folder"
+          aria-label={t("common:sidebar.toggleFolder")}
           className="grid size-4 shrink-0 place-items-center rounded text-ink-faint hover:text-ink"
           onClick={(e) => {
             e.stopPropagation();

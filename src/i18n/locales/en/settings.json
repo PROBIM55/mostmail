@@ -1,4 +1,5 @@
 {
+  "editing": {"section":"Proofreading","instructions":"Instructions for the Proofread button","example":"For example, keep technical terms and use short sentences."},
   "saved": "Saved",
   "title": "Settings",
   "section": {
@@ -279,6 +280,10 @@
     }
   },
   "accounts": {
+    "addressBookSync": "Sync contacts",
+    "addressBookDone_one": "Address book · {{count}} address",
+    "addressBookDone_other": "Address book · {{count}} addresses",
+    "addressBookFailed": "Could not update the address book. {{detail}}",
     "signedOut": "Signed out. Mail sync is paused until you sign in again.",
     "provider": {
       "imap": "IMAP",
@@ -301,7 +306,7 @@
     "connected": "Account connected. Syncing…",
     "configureOauthFirst": "Fill in the OAuth apps section above first. The step-by-step guide is right there.",
     "empty": "No accounts connected.",
-    "addImap": "Add account (IMAP)",
+    "addImap": "Add account",
     "waitingGoogle": "Waiting for Google…",
     "signInGoogle": "Sign in with Google",
     "waitingMicrosoft": "Waiting for Microsoft…",
@@ -622,7 +627,7 @@
     "section": "About",
     "version": "Version",
     "versionHint": "Check for and install the latest release from GitHub.",
-    "checkUpdates": "Check for updates",
+    "checkUpdates": "Open GitHub releases",
     "checking": "Checking…",
     "upToDate": "You're on the latest version.",
     "updateAvailable": "Version {{version}} is available.",

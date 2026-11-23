@@ -1,0 +1,384 @@
+{
+  "minimum": "мин. {{value}}",
+  "sidebar": {
+    "pin": "Закрепить панель",
+    "unpin": "Открепить панель",
+    "folders": "Папки",
+    "snippets": "Шаблоны",
+    "splits": "Правила вкладок",
+    "labels": "Метки",
+    "manageLabels": "Настроить метки",
+    "settings": "Настройки",
+    "accountSettings": "Настройки ящиков",
+    "calendar": "Календарь",
+    "toggleFolder": "Развернуть или свернуть папку"
+  },
+  "mostmail": {
+    "connectionWarning": "Проблема с синхронизацией ящика {{account}}. Сохранённые письма доступны."
+  },
+  "dateGroup": {
+    "today": "Сегодня",
+    "yesterday": "Вчера",
+    "thisWeek": "На этой неделе",
+    "thisMonth": "В этом месяце"
+  },
+  "view": {
+    "inbox": "Входящие",
+    "starred": "Отмеченные",
+    "snoozed": "Отложенные",
+    "sent": "Отправленные",
+    "drafts": "Черновики",
+    "done": "Архив",
+    "trash": "Корзина",
+    "spam": "Спам",
+    "all": "Вся почта"
+  },
+  "syncState": {
+    "idle": "Синхронизировано",
+    "syncing": "Синхронизация",
+    "error": "Ошибка",
+    "needs_reauth": "Требуется вход",
+    "offline": "Нет сети"
+  },
+  "unit": {
+    "bytes": "Б",
+    "kilobytes": "КБ",
+    "megabytes": "МБ"
+  },
+  "action": {
+    "done": "В архив",
+    "snooze": "Отложить",
+    "star": "Отметить",
+    "read": "Прочитано",
+    "trash": "В корзину",
+    "spam": "В спам",
+    "clear": "Очистить",
+    "deselect": "Снять выделение",
+    "close": "Закрыть",
+    "back": "Назад",
+    "cancel": "Отмена",
+    "dismiss": "Закрыть",
+    "undo": "Отменить действие"
+  },
+  "topbar": {
+    "search": "Поиск",
+    "offline": "Нет сети",
+    "syncing": "Синхронизация",
+    "checkingMail": "Проверка почты…",
+    "syncMail": "Проверить почту",
+    "syncMailAccount": "Проверить почту {{account}}",
+    "syncFailed": "Не удалось проверить почту. {{detail}}",
+    "switchAccount": "Выбрать ящик",
+    "inboxUpToDate": "Почта обновлена",
+    "backgroundTitle": "Готово {{done}} из {{total}} · ошибок {{failed}}",
+    "backgroundFailed": "Ошибок — {{count}}",
+    "background": {
+      "headers": "Загрузка истории",
+      "content": "Сохранение писем на компьютере",
+      "indexing": "Индексирование почты",
+      "retrying": "Повторная синхронизация",
+      "mixed": "Завершение фоновой синхронизации"
+    },
+    "compose": "Написать",
+    "composeWithShortcut": "Написать ({{shortcut}})",
+    "settings": "Настройки",
+    "settingsWithShortcut": "Настройки ({{shortcut}})",
+    "allAccounts": "Все ящики",
+    "menu": "Почтовые ящики",
+    "mail": "Почта",
+    "calendar": "Календарь (0 — сегодня, 2 — неделя)",
+    "waitingForChord": "Ожидание следующей клавиши"
+  },
+  "loading": "Загрузка…",
+  "selectedCount": "Выбрано — {{count}}",
+  "undoSuffix": "{{label}} · Z — отменить",
+  "palette": {
+    "placeholder": "Введите команду…",
+    "empty": "Команды не найдены"
+  },
+  "search": {
+    "resultCount": "Найдено: {{value}}",
+    "placeholder": "Поиск по почте…",
+    "try": "Например",
+    "emptyHint": "Ищите письма во всех ящиках и папках.",
+    "noResults": "По запросу «{{query}}» ничего не найдено",
+    "modeSearch": "Поиск",
+    "modeAsk": "Спросить ИИ",
+    "openFull": "Открыть полностью",
+    "closePreview": "Закрыть предпросмотр",
+    "previewFailed": "Не удалось загрузить переписку.",
+    "toggleHint": "Переключить поиск и вопросы ИИ — ⌘/Ctrl+J",
+    "aiFilter": "Фильтр с ИИ",
+    "aiFilterHint": "Опишите нужные письма и нажмите {{shortcut}}, чтобы построить фильтр.",
+    "aiFilterWorking": "Подготовка фильтра…",
+    "aiFilterAnswer": "Или введите ответ…",
+    "aiFilterFailed": "Не удалось составить фильтр. {{error}}",
+    "aiFilterCancel": "Отмена",
+    "aiFilterSettings": "Открыть настройки ИИ",
+    "askPlaceholder": "Задайте вопрос о своей почте…",
+    "askIntro": "Например, «Что Анна писала о бюджете на третий квартал?» В ответе будут ссылки на письма.",
+    "sources": "Источники",
+    "searchingMailbox": "Поиск по почте…",
+    "readingSources_one": "Изучение источников ({{count}})…",
+    "readingSources_other": "Изучение источников ({{count}})…",
+    "askFailed": "Не удалось получить ответ. Проверьте настройки ИИ.",
+    "previewFallbackTitle": "Переписка",
+    "ops": {
+      "from": "Имя или адрес отправителя. Для своих писем — from:me.",
+      "to": "Имя или адрес получателя",
+      "label": "С указанной меткой",
+      "subject": "Слова или «точная фраза» в теме",
+      "body": "Слова или «точная фраза» в тексте",
+      "in": "Папка: inbox, sent, archive…",
+      "is": "Состояние: unread, read, starred, replied",
+      "has": "С вложением (attachment) или меткой (label)",
+      "last": "За период: 7d, 2w, month, today",
+      "after": "С этой даты включительно, ГГГГ-ММ-ДД",
+      "before": "До указанной даты, ГГГГ-ММ-ДД",
+      "between": "Период, ГГГГ-ММ-ДД:ГГГГ-ММ-ДД",
+      "olderThan": "Старше указанного срока: 30d, 1y",
+      "sort": "Порядок: newest, oldest, relevance",
+      "exclude": "Исключить результаты со словом (или -слово)"
+    },
+    "values": {
+      "in": {
+        "inbox": "Входящие",
+        "sent": "Отправленные",
+        "drafts": "Черновики",
+        "archive": "Архив",
+        "trash": "Корзина",
+        "spam": "Спам"
+      },
+      "is": {
+        "unread": "Непрочитанные",
+        "read": "Прочитанные",
+        "starred": "Отмеченные",
+        "replied": "С ответом"
+      },
+      "has": {
+        "attachment": "Вложение",
+        "label": "Любая метка"
+      },
+      "sort": {
+        "newest": "Сначала новые",
+        "oldest": "Сначала старые",
+        "relevance": "По релевантности"
+      },
+      "last": {
+        "today": "Сегодня",
+        "7d": "За 7 дней",
+        "30d": "За 30 дней",
+        "90d": "За 90 дней",
+        "1y": "За год"
+      },
+      "older_than": {
+        "30d": "Старше 30 дней",
+        "90d": "Старше 90 дней",
+        "1y": "Старше года"
+      },
+      "from": {
+        "me": "Отправленные вами письма"
+      }
+    },
+    "chip": {
+      "from": "От",
+      "to": "Кому",
+      "label": "Метка",
+      "in": "Папка",
+      "is": "Состояние",
+      "has": "Содержит",
+      "subject": "Тема",
+      "body": "Текст",
+      "exclude": "Исключить",
+      "after": "С",
+      "before": "До",
+      "between": "Период",
+      "last": "За последние",
+      "older_than": "Старше",
+      "sort": "Сортировка"
+    },
+    "span": {
+      "hours_one": "{{count}} час",
+      "hours_other": "{{count}} часов",
+      "days_one": "{{count}} день",
+      "days_other": "{{count}} дней",
+      "weeks_one": "{{count}} неделю",
+      "weeks_other": "{{count}} недель",
+      "months_one": "{{count}} месяц",
+      "months_other": "{{count}} месяцев",
+      "years_one": "{{count}} год",
+      "years_other": "{{count}} лет",
+      "hours_few": "{{count}} часа",
+      "hours_many": "{{count}} часов",
+      "days_few": "{{count}} дня",
+      "days_many": "{{count}} дней",
+      "weeks_few": "{{count}} недели",
+      "weeks_many": "{{count}} недель",
+      "months_few": "{{count}} месяца",
+      "months_many": "{{count}} месяцев",
+      "years_few": "{{count}} года",
+      "years_many": "{{count}} лет"
+    },
+    "explain": {
+      "lead": "Письма",
+      "leadSent": "Отправленные вами письма",
+      "me": "я",
+      "from": "от {{v}}",
+      "to": "для {{v}}",
+      "label": "с меткой «{{v}}»",
+      "in": "в папке «{{v}}»",
+      "is": {
+        "unread": "непрочитанные",
+        "read": "прочитанные",
+        "starred": "отмеченные",
+        "replied": "на которые вы ответили"
+      },
+      "has": {
+        "attachment": "с вложениями",
+        "label": "с меткой"
+      },
+      "today": "за сегодня",
+      "todayShort": "сегодня",
+      "last": "за период {{span}}",
+      "olderThan": "старше {{span}}",
+      "between": "с {{from}} по {{to}}",
+      "after": "начиная с {{date}}",
+      "before": "до {{date}}",
+      "containing": "содержащие {{terms}}",
+      "subject": "с «{{v}}» в теме",
+      "body": "с «{{v}}» в тексте",
+      "without": "без «{{v}}»",
+      "sort": {
+        "relevance": "по релевантности",
+        "newest": "сначала новые",
+        "oldest": "сначала старые"
+      },
+      "sentence": "{{what}}, {{order}}."
+    },
+    "warn": {
+      "unknown_operator": "«{{token}}» не является фильтром",
+      "bad_value": "Недопустимое значение «{{token}}»",
+      "unknown_label": "Метка «{{token}}» не найдена",
+      "use": "Использовать {{fix}}"
+    },
+    "group": {
+      "partial": "Совпала только часть слов",
+      "similar": "Похожие результаты без точного совпадения",
+      "similarHint": "Найдено по смыслу"
+    },
+    "reason": {
+      "subject": "Тема",
+      "sender": "Отправитель",
+      "content": "Текст",
+      "partial": "Частичное совпадение",
+      "similar": "Похожее"
+    },
+    "help": {
+      "title": "Фильтры поиска",
+      "examples": "Примеры",
+      "ex1": "недавние входящие от Анны",
+      "ex2": "счета с вложениями",
+      "ex3": "свои отправленные, сначала старые",
+      "ex4": "непрочитанные с меткой «Работа»",
+      "ex5": "точная фраза за указанный период",
+      "ex6": "письма без указанного слова"
+    },
+    "removeFilter": "Убрать {{label}}",
+    "noResultsHint": "Нет писем, отвечающих всем условиям. Попробуйте убрать один из фильтров.",
+    "readingSources_few": "Изучение источников ({{count}})…",
+    "readingSources_many": "Изучение источников ({{count}})…"
+  },
+  "permanentDelete": {
+    "title": "Удалить навсегда",
+    "confirm_one": "Удалить из корзины письма выбранных переписок ({{count}})? Письма в других папках сохранятся. Отменить удаление нельзя.",
+    "confirm_other": "Удалить из корзины письма выбранных переписок ({{count}})? Письма в других папках сохранятся. Отменить удаление нельзя.",
+    "pending": "Удаление…",
+    "done": "Письма удалены окончательно.",
+    "offline": "Нет сети. Удаление продолжится после подключения.",
+    "paused": "Удаление приостановлено. Войдите в ящик снова.",
+    "failed": "Не удалось завершить удаление. {{detail}}",
+    "retrying": "Повторная попытка удаления. {{detail}}. Письма скрыты до подтверждения сервера.",
+    "confirm_few": "Удалить из корзины письма выбранных переписок ({{count}})? Письма в других папках сохранятся. Отменить удаление нельзя.",
+    "confirm_many": "Удалить из корзины письма выбранных переписок ({{count}})? Письма в других папках сохранятся. Отменить удаление нельзя."
+  },
+  "reauthBanner": {
+    "message": "Требуется вход в {{email}}, чтобы проверять почту.",
+    "action": "Войти снова через {{provider}}",
+    "waiting": "Ожидание {{provider}}… Нажмите для отмены.",
+    "openSettings": "Открыть настройки ящика"
+  },
+  "shortcutHelp": {
+    "title": "Сочетания клавиш",
+    "escToClose": "Esc — закрыть",
+    "then": "затем"
+  },
+  "move": {
+    "title": "Переместить в папку",
+    "placeholder": "Найти папку…",
+    "noMatches": "Папки не найдены",
+    "loading": "Загрузка папок…",
+    "movedTo": "Перемещено в «{{folder}}»"
+  },
+  "label": {
+    "title": "Метки",
+    "placeholder": "Найти или создать метку…",
+    "none": "Меток пока нет",
+    "create": "Создать «{{name}}»",
+    "createFailed": "Не удалось создать метку"
+  },
+  "snoozePopover": {
+    "snoozeUntil": "Отложить до",
+    "snoozed": "Отложено",
+    "snoozedUntil": "Отложено до {{label}}"
+  },
+  "timePopover": {
+    "placeholder": "Например: tomorrow, 2h, monday 9am…",
+    "keepTyping": "Продолжайте ввод…"
+  },
+  "snoozeFmt": {
+    "today": "Сегодня, {{time}}",
+    "tomorrow": "Завтра, {{time}}",
+    "dateAt": "{{date}}, {{time}}"
+  },
+  "snoozePreset": {
+    "later today": "Сегодня позже",
+    "tonight": "Сегодня вечером",
+    "tomorrow": "Завтра",
+    "this weekend": "В эти выходные",
+    "next week": "На следующей неделе"
+  },
+  "splitTabs": {
+    "tabToSwitch": "Tab — переключить",
+    "label": "Вкладки входящих",
+    "newMail": "новая почта",
+    "unread_one": "Непрочитанных — {{count}}",
+    "unread_other": "Непрочитанных — {{count}}",
+    "unread_few": "Непрочитанных — {{count}}",
+    "unread_many": "Непрочитанных — {{count}}"
+  },
+  "threadRow": {
+    "unread": "Непрочитано",
+    "read": "Прочитано",
+    "hasAttachments": "Есть вложения",
+    "attachment": "Вложение",
+    "starred": "Отмечено",
+    "select": "Выбрать",
+    "deselect": "Снять выделение"
+  },
+  "contextMenu": {
+    "open": "Открыть",
+    "markRead": "Отметить прочитанным",
+    "markUnread": "Отметить непрочитанным",
+    "star": "Добавить отметку",
+    "unstar": "Снять отметку",
+    "archive": "В архив",
+    "snooze": "Отложить…",
+    "move": "Переместить…",
+    "label": "Назначить метку…",
+    "trash": "В корзину",
+    "spam": "В спам"
+  },
+  "notification": {
+    "newMessages": "Новых писем — {{count}}"
+  }
+}

@@ -97,6 +97,9 @@ export type AttachmentPreview =
 
 export interface MessageDetail {
   id: number;
+  internetMessageId?: string | null;
+  replyParentMid?: string | null;
+  draftParentId?: number | null;
   threadId: number;
   accountId: number;
   from: Address;
@@ -598,6 +601,7 @@ export interface Settings {
   voiceDrafting: boolean;
   /** Distilled writing-style profile learned from sent mail. */
   voiceProfile: string;
+  proofreadInstructions: string;
   /** When the voice profile was last learned (ms epoch; 0 = never). */
   voiceLearnedAt: number;
   /** Minutes before a meeting to fire a desktop reminder; 0 disables. */
@@ -1131,6 +1135,8 @@ export interface Commands {
     accountId?: number;
     limit?: number;
   }): Promise<Address[]>;
+  sync_address_book(args: { accountId: number; grant: boolean }): Promise<number>;
+  search_exchange_directory(args: { accountId: number; query: string }): Promise<Address[]>;
   suggest_contacts(args: {
     query: string;
     limit?: number;

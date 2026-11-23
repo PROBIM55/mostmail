@@ -329,3 +329,35 @@ pub fn reset_uid_mappings(conn: &Connection, id: i64) -> Result<()> {
     )?;
     Ok(())
 }
+
+/// Remove obsolete empty bridge folders after hierarchy/label repairs. Cached
+/// mail is never deleted: nonempty absent folders are retained for recovery.
+pub fn prune_empty_missing(
+    conn: &Connection,
+    account_id: i64,
+    present: &std::collections::HashSet<String>,
+) -> Result<usize> {
+    let mut removed = 0;
+    for folder in list(conn, Some(account_id))? {
+        if present.contains(&folder.imap_name) {
+            continue;
+        }
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM messages WHERE folder_id=?1",
+            params![folder.id],
+            |row| row.get(0),
+        )?;
+        if count != 0 {
+            continue;
+        }
+        conn.execute(
+            "DELETE FROM sync_failures WHERE folder_id=?1",
+            params![folder.id],
+        )?;
+        removed += conn.execute(
+            "DELETE FROM folders WHERE id=?1 AND account_id=?2",
+            params![folder.id, account_id],
+        )?;
+    }
+    Ok(removed)
+}

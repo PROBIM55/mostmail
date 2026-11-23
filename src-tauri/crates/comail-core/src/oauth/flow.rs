@@ -32,6 +32,7 @@ fn random_string(len: usize) -> String {
 #[derive(serde::Deserialize)]
 struct ExchangeResponse {
     access_token: String,
+    scope: Option<String>,
     #[serde(default)]
     expires_in: Option<i64>,
     #[serde(default)]
@@ -71,6 +72,32 @@ pub async fn authorize_with(
     login_hint: Option<&str>,
     open_url: impl FnOnce(String) + Send,
 ) -> Result<OAuthOutcome> {
+    authorize_scopes(provider, extra_scopes, login_hint, false, open_url).await
+}
+
+/// Separate contacts grant, so refreshing or revoking it cannot replace the
+/// Gmail IMAP grant or drop calendar permissions.
+pub async fn authorize_google_contacts(
+    email: &str,
+    open_url: impl FnOnce(String) + Send,
+) -> Result<OAuthOutcome> {
+    authorize_scopes(
+        Provider::Gmail,
+        &[crate::address_books::GOOGLE_CONTACTS_SCOPE],
+        Some(email),
+        true,
+        open_url,
+    )
+    .await
+}
+
+async fn authorize_scopes(
+    provider: Provider,
+    extra_scopes: &[&str],
+    login_hint: Option<&str>,
+    contacts_only: bool,
+    open_url: impl FnOnce(String) + Send,
+) -> Result<OAuthOutcome> {
     let cfg = for_provider(provider)
         .ok_or_else(|| CoreError::Auth("provider does not use oauth".into()))?;
     let (client_id, client_secret) = crate::oauth::providers::resolve_credentials(provider)?;
@@ -89,7 +116,11 @@ pub async fn authorize_with(
     // both IPv4 and IPv6 loopback so `localhost` reaches it either way.
     let redirect_uri = server.redirect_uri();
 
-    let mut scopes = cfg.scopes.join(" ");
+    let mut scopes = if contacts_only {
+        "openid email".to_string()
+    } else {
+        cfg.scopes.join(" ")
+    };
     for extra in extra_scopes {
         if !scopes.contains(extra) {
             scopes.push(' ');
@@ -161,11 +192,37 @@ pub async fn authorize_with(
         |e| tracing::warn!(?provider, error = %e, "oauth: token endpoint unreachable"),
     )?;
     let tok: ExchangeResponse = serde_json::from_str(&body).map_err(|_| {
-        // The error body is safe to log (no tokens are issued on failure) and
-        // is usually the only clue to a misconfigured app registration.
-        tracing::warn!(?provider, response = %body, "oauth: token exchange rejected");
-        CoreError::Auth(format!("token exchange failed: {body}"))
+        let reason = crate::oauth::tokens::error_code(&body);
+        tracing::warn!(?provider, reason, "oauth: token exchange rejected");
+        CoreError::Auth(format!("token exchange failed: {reason}"))
     })?;
+    if provider == Provider::Gmail {
+        let required = if contacts_only {
+            crate::address_books::GOOGLE_CONTACTS_SCOPE
+        } else {
+            "https://mail.google.com/"
+        };
+        if tok
+            .scope
+            .as_deref()
+            .is_some_and(|scopes| !scopes.split_whitespace().any(|scope| scope == required))
+        {
+            return Err(CoreError::Auth(
+                if contacts_only {
+                    "Google Contacts permission missing"
+                } else {
+                    "gmail mail permission missing"
+                }
+                .into(),
+            ));
+        }
+        // Re-consent can reuse an existing refresh token. A newly connected mailbox cannot.
+        if (contacts_only || login_hint.is_none())
+            && tok.refresh_token.as_deref().unwrap_or("").is_empty()
+        {
+            return Err(CoreError::Auth("gmail offline permission missing".into()));
+        }
+    }
     tracing::info!(
         ?provider,
         has_refresh_token = tok.refresh_token.is_some(),
@@ -205,6 +262,53 @@ fn urlencode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn gmail_desktop_registration_starts_sign_in_and_handles_denial() {
+        use crate::oauth::providers::set_configured;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // An isolated registration and a loopback callback. No request reaches Google.
+        if std::env::var_os("COMAIL_GOOGLE_CLIENT_ID").is_some() {
+            return;
+        }
+        set_configured(
+            Provider::Gmail,
+            "local-test.apps.googleusercontent.com",
+            "test-only",
+        );
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let sign_in = tokio::spawn(authorize(Provider::Gmail, move |url| {
+            let _ = send.send(url);
+        }));
+        let url = url::Url::parse(&receive.await.unwrap()).unwrap();
+        assert_eq!(url.host_str(), Some("accounts.google.com"));
+        let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+        assert_eq!(query["client_id"], "local-test.apps.googleusercontent.com");
+        assert_eq!(query["code_challenge_method"], "S256");
+        assert_eq!(query["access_type"], "offline");
+        assert!(
+            query["scope"]
+                .split_whitespace()
+                .any(|s| s == "https://mail.google.com/")
+        );
+        assert!(!query.contains_key("client_secret"));
+        let callback = url::Url::parse(&query["redirect_uri"]).unwrap();
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", callback.port().unwrap()))
+            .await
+            .unwrap();
+        let request = format!(
+            "GET /?error=access_denied&state={} HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            query["state"]
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        let result = sign_in.await.unwrap();
+        set_configured(Provider::Gmail, "", "");
+        assert!(matches!(result, Err(CoreError::Auth(msg)) if msg.contains("access_denied")));
+        assert!(response.contains("charset=utf-8") && response.contains("Вход не завершён"));
+    }
 
     fn id_token(claims: serde_json::Value) -> String {
         let enc = base64::engine::general_purpose::URL_SAFE_NO_PAD;

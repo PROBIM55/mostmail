@@ -87,11 +87,32 @@ pub fn set_configured(provider: Provider, client_id: &str, client_secret: &str) 
 pub fn resolve_credentials(provider: Provider) -> Result<(String, Option<String>)> {
     let cfg = for_provider(provider)
         .ok_or_else(|| CoreError::Auth("provider does not use oauth".into()))?;
-    if let Ok(id) = std::env::var(cfg.client_id_env) {
-        return Ok((id, std::env::var(cfg.client_secret_env).ok()));
+    let env_value = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty())
+    };
+    let saved = configured().read().unwrap().get(&provider).cloned();
+    if let Some(id) = env_value(cfg.client_id_env) {
+        let secret = env_value(cfg.client_secret_env).or_else(|| {
+            saved
+                .as_ref()
+                .filter(|(saved_id, _)| saved_id == &id)
+                .and_then(|(_, secret)| secret.clone())
+        });
+        if provider == Provider::Gmail && secret.is_none() {
+            return Err(CoreError::Auth(
+                "Google client secret missing for environment client ID".into(),
+            ));
+        }
+        return Ok((id, secret));
     }
-    if let Some(entry) = configured().read().unwrap().get(&provider) {
-        return Ok(entry.clone());
+    if let Some((id, secret)) = saved {
+        if provider == Provider::Gmail && secret.is_none() {
+            return Err(CoreError::Auth("Google client secret missing".into()));
+        }
+        return Ok((id, secret));
     }
     Err(CoreError::Auth(format!(
         "no OAuth app configured for {}: add a client ID in Settings → Accounts, or set {}",

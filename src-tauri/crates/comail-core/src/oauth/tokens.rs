@@ -146,7 +146,7 @@ impl TokenProvider {
             if body.contains("invalid_grant") {
                 CoreError::NeedsReauth
             } else {
-                CoreError::Auth(format!("token refresh failed: {body}"))
+                CoreError::Auth(format!("token refresh failed: {}", error_code(&body)))
             }
         })?;
 
@@ -163,6 +163,19 @@ impl TokenProvider {
 
 /// Upper bound for one token-endpoint exchange (connect + TLS + response).
 const POST_FORM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+pub(super) fn error_code(body: &str) -> &'static str {
+    let parsed: Option<serde_json::Value> = serde_json::from_str(body).ok();
+    match parsed.as_ref().and_then(|value| value["error"].as_str()) {
+        Some("invalid_client") => "invalid_client",
+        Some("invalid_grant") => "invalid_grant",
+        Some("invalid_scope") => "invalid_scope",
+        Some("access_denied") => "access_denied",
+        Some("invalid_request") => "invalid_request",
+        Some("unauthorized_client") => "unauthorized_client",
+        _ => "unexpected_response",
+    }
+}
 
 /// Tiny HTTPS form POST over rustls (avoids pulling in a full HTTP client).
 ///

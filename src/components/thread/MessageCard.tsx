@@ -22,6 +22,7 @@ import { fileKind } from "../../lib/fileKind";
 import { AttachmentThumb } from "./viewer/AttachmentThumb";
 import { Icon } from "../ui/Icon";
 import { Button, IconButton } from "../ui/Button";
+import { Avatar } from "../inbox/Avatar";
 
 /** Clean, vertically-centered three-dot glyph for the "show trimmed content"
  *  toggle (the raw "⋯" character renders as a cramped, off-center box). */
@@ -52,6 +53,8 @@ export function MessageCard({
   expanded,
   focused,
   onToggle,
+  onReply,
+  replyLocked,
   onEditDraft,
   onDeleteDraft,
 }: {
@@ -59,11 +62,13 @@ export function MessageCard({
   expanded: boolean;
   focused: boolean;
   onToggle: () => void;
+  onReply?: (mode: "reply" | "reply_all") => void;
+  replyLocked?: boolean;
   onEditDraft?: () => void;
   onDeleteDraft?: () => void;
 }) {
   const { t } = useTranslation();
-  const ref = useRef<HTMLDivElement>(null);
+  const ref = useRef<HTMLElement>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const lastUndo = useUi((s) => s.lastUndo);
   // A send that errored (e.g. the account needs re-auth) keeps the draft visible
@@ -98,15 +103,20 @@ export function MessageCard({
   const viaDomain = message.via ? (message.via.split("@")[1] ?? message.via) : null;
   if (!expanded) {
     return (
-      <div
-        ref={ref}
-        className={`co-row flex cursor-pointer items-baseline gap-4 rounded-control px-3 py-2.5 transition-colors hover:bg-bg1 ${
+      <button
+        type="button"
+        aria-expanded={false}
+        ref={(node) => { ref.current = node; }}
+        className={`co-row flex w-full cursor-pointer items-baseline gap-3 rounded-control border border-hairline px-3 py-2.5 text-left transition-colors hover:bg-bg1 ${
           focused ? "bg-bg1 ring-1 ring-inset ring-accent/60" : ""
         }`}
         onClick={message.isDraft && !isSendPending ? onEditDraft ?? onToggle : onToggle}
       >
-        <span className="w-32 shrink-0 truncate text-base font-medium text-ink">
+        <span className="flex min-w-0 w-40 shrink-0 items-center gap-2 text-base font-medium text-ink">
+          <Avatar address={message.from} size={24} />
+          <span className="truncate">
           {addressName(message.from)}
+          </span>
         </span>
         <span className="min-w-0 flex-1 truncate text-base text-ink-faint">
           {message.isDraft ? `${draftBadge} · ` : ""}
@@ -114,7 +124,7 @@ export function MessageCard({
         </span>
         {hasFile && <PaperclipIcon className="self-center" />}
         <span className="shrink-0 text-xs text-ink-faint tabular-nums">{relativeTime(message.date)}</span>
-      </div>
+      </button>
     );
   }
 
@@ -124,17 +134,19 @@ export function MessageCard({
       // Square, uniform hairline - no left accent bar. The selected message
       // (reply target) reads clearly via a solid accent border plus a soft
       // accent ring, so it's obvious which message a reply will go to.
-      className={`co-fade-in overflow-hidden border bg-bg1 shadow-card ${
-        focused ? "border-accent ring-2 ring-accent/40" : "border-hairline"
+      className={`co-fade-in mm-message-card overflow-hidden rounded-xl border bg-bg1 shadow-card ${
+        focused ? "border-accent/50" : "border-hairline"
       }`}
     >
       <header
-        className="flex cursor-default items-start justify-between gap-3 px-5 pt-4 pb-3"
-        onClick={onToggle}
+        className="mm-message-heading flex flex-wrap items-start justify-between gap-3 px-5 pt-4 pb-3"
       >
-        <div className="min-w-0">
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <Avatar address={message.from} size={34} />
+          <div className="min-w-0">
           <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-            <span className="text-md font-semibold text-ink">{addressName(message.from)}</span>
+            <button type="button" className="text-md font-semibold text-ink" aria-expanded={true}
+              title={t("thread:collapseMessage")} onClick={onToggle}>{addressName(message.from)} <Icon name="chevronUp" size={12} className="inline" /></button>
             <button
               type="button"
               className="flex min-w-0 cursor-pointer items-baseline gap-1 text-base text-ink-faint transition-colors hover:text-ink"
@@ -173,6 +185,7 @@ export function MessageCard({
           <div className="mt-0.5 truncate text-xs text-ink-faint" title={message.from.email}>
             {message.from.email}
             {viaDomain && <> · {t("thread:details.via")} {viaDomain}</>}
+          </div>
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2 pt-0.5">
@@ -306,6 +319,10 @@ export function MessageCard({
             })}
         </footer>
       )}
+      {onReply && <div className="mm-reply-actions">
+        <button type="button" disabled={replyLocked} onClick={() => onReply("reply")}>{t("compose:modeTitles.reply")}</button>
+        <button type="button" disabled={replyLocked} onClick={() => onReply("reply_all")}>{t("compose:modeTitles.reply_all")}</button>
+      </div>}
     </article>
   );
 }

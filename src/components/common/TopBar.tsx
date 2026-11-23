@@ -64,7 +64,7 @@ export function TopBar() {
       />
       {!avatarUi && (
         <span className="co-wordmark text-sm font-semibold tracking-[0.14em] text-ink-faint uppercase">
-          Comail
+          MostMail
         </span>
       )}
       <span className="text-base font-medium text-ink-muted">{title}</span>

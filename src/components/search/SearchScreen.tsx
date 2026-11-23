@@ -429,9 +429,7 @@ export function SearchScreen() {
               {mode === "search" && storedQuery.trim() !== "" && rows.length > 0 && (
                 <span
                   className="co-chip min-w-[3rem] shrink-0 justify-center !py-0.5 !text-xs tabular-nums text-ink-muted"
-                  title={`${rows.length}${rows.length >= 60 ? "+" : ""} result${
-                    rows.length === 1 ? "" : "s"
-                  }`}
+                  title={t("common:search.resultCount", { value: `${rows.length}${rows.length >= 60 ? "+" : ""}` })}
                 >
                   {rows.length}
                   {rows.length >= 60 ? "+" : ""}
@@ -449,8 +447,8 @@ export function SearchScreen() {
               <div className="relative shrink-0">
                 <button
                   type="button"
-                  title="Search syntax"
-                  aria-label="Search syntax"
+                  title={t("common:search.help.title")}
+                  aria-label={t("common:search.help.title")}
                   onClick={() => setShowHelp((v) => !v)}
                   className={`flex size-5 items-center justify-center rounded-full border text-xs font-medium transition-colors ${
                     showHelp

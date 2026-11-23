@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { View } from "../ipc/types";
+import type { MessageDetail, View } from "../ipc/types";
 import { SPLIT_IMPORTANT, SPLIT_OTHER, useUi } from "./ui";
 
 const views = {
@@ -13,6 +13,31 @@ const views = {
   spam: true,
   all: true,
 } satisfies Record<View, true>;
+
+describe("minimized replies", () => {
+  const parent = { id:11, threadId:7 } as MessageDetail;
+  const saved = {
+    mode:"reply_all" as const, draftId:19, replyTo:parent,
+    initial:{bodyHtml:"<b>Updated draft</b>", attachments:[{filename:"notes.txt",filePath:"staged/notes.txt"}]},
+  };
+
+  it("defers the last requested message action while the draft save is still running", () => {
+    useUi.setState({minimizedReplies:{7:{...saved,saving:true}}});
+    const ui = useUi.getState();
+    ui.openComposer({mode:"reply",replyTo:parent});
+    const requested = {mode:"reply_all" as const,replyTo:{...parent,id:12}};
+    ui.openComposer(requested);
+    expect(useUi.getState().composer).toBeNull();
+    expect(useUi.getState().minimizedReplies[7]?.reopen).toEqual(requested);
+  });
+
+  it("restores the latest saved parent, body and staged files when a draft card read stale fields", () => {
+    useUi.setState({minimizedReplies:{7:saved}});
+    useUi.getState().openComposer({mode:"new",draftId:19,initial:{bodyHtml:"Stale draft",attachments:[]}});
+    expect(useUi.getState().composer).toMatchObject(saved);
+    expect(useUi.getState().minimizedReplies[7]).toBeUndefined();
+  });
+});
 
 const preserved = {
   calendarDrawer: "day" as const,

@@ -7,6 +7,17 @@ use tauri_plugin_opener::OpenerExt;
 
 type CmdResult<T> = Result<T, String>;
 
+/// A local diagnostic toast, never a test email.
+#[tauri::command]
+pub async fn mostmail_notification_test(app: tauri::AppHandle) -> CmdResult<()> {
+    crate::notifications::show_mail_toast(
+        &app,
+        "MostMail".into(),
+        "Проверка уведомлений MostMail.".into(),
+    )
+    .await
+}
+
 fn err(e: comail_core::error::CoreError) -> String {
     // JSON `{"code","message"}` so the frontend can localize by stable code
     // (see src/ipc/errors.ts). Falls back to the raw message when unmapped.
@@ -314,6 +325,35 @@ pub async fn list_contacts(
     state
         .core
         .list_contacts(prefix, account_id, limit.unwrap_or(8))
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn sync_address_book(
+    state: State<'_, AppState>,
+    app: tauri::AppHandle,
+    account_id: i64,
+    grant: bool,
+) -> CmdResult<usize> {
+    state
+        .core
+        .sync_address_book(account_id, grant, move |url| {
+            let _ = app.opener().open_url(url, None::<String>);
+        })
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn search_exchange_directory(
+    state: State<'_, AppState>,
+    account_id: i64,
+    query: String,
+) -> CmdResult<Vec<Address>> {
+    state
+        .core
+        .search_exchange_directory(account_id, query)
         .await
         .map_err(err)
 }

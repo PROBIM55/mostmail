@@ -9,7 +9,7 @@ impl Paths {
     pub fn default_dirs() -> Self {
         let data_dir = dirs::data_dir()
             .unwrap_or_else(|| PathBuf::from("."))
-            .join("comail");
+            .join("mostmail-desktop");
         Paths { data_dir }
     }
 

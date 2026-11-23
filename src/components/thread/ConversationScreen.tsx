@@ -4,10 +4,11 @@ import { calendarPrefill } from "../../lib/calendarSuggestion";
 import { call } from "../../ipc/commands";
 import { errorMessage } from "../../ipc/errors";
 import { deleteDrafts, performThreadAction } from "../../queries/actions";
-import { useThread } from "../../queries/hooks";
+import { useAccounts, useSettings, useThread } from "../../queries/hooks";
+import { MailboxBadge } from "../common/MailboxBadge";
 import { useUi } from "../../stores/ui";
 
-import { MOD_LABEL, relativeTime } from "../../lib/format";
+import { MOD_LABEL, accountColor, accountShortName, addressName, longDate, longTime, relativeTime } from "../../lib/format";
 import { latestUnsubscribeMessage, unsubscribeFromMessage } from "../../lib/unsubscribe";
 import { Composer } from "../compose/Composer";
 import { AiBadge, AiSurface } from "../ui/Ai";
@@ -15,6 +16,8 @@ import { Button, IconButton } from "../ui/Button";
 import { SectionLabel } from "../ui/Field";
 import { Spinner } from "../ui/Spinner";
 import { MessageCard } from "./MessageCard";
+import { ChatMessage } from "./ChatMessage";
+import { chatContent, replyParents } from "../../lib/chat";
 
 /** Any of these means the user took over scrolling, ending the on-open
  *  auto-align (wheel/trackpad, touch, keyboard nav, scrollbar drag). */
@@ -23,6 +26,8 @@ const USER_SCROLL_EVENTS = ["wheel", "touchstart", "keydown", "mousedown"] as co
 export function ConversationScreen({ threadId }: { threadId: number }) {
   const { t } = useTranslation();
   const { data, isLoading, isError } = useThread(threadId);
+  const { data: accounts } = useAccounts();
+  const { data: settings } = useSettings();
   const focusedMessageId = useUi((s) => s.focusedMessageId);
   const visibleThreadIds = useUi((s) => s.visibleThreadIds);
   const openThread = useUi((s) => s.openThread);
@@ -36,11 +41,18 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
       set({ focusedMessageId: id, messageCursorSource: "pointer" });
   };
   const composer = useUi((s) => s.composer);
+  const composerSession = useUi(s => s.composerSession);
+  const minimized = useUi((s) => s.minimizedReplies[threadId]);
   const inlineComposer = composer != null && composer.replyTo?.threadId === threadId;
+  const [sendingReply,setSendingReply] = useState(false);
+  const docked = inlineComposer && (composer.mode === "reply" || composer.mode === "reply_all");
 
   // Explicit expand/collapse overrides (id -> expanded)
   const [overrides, setOverrides] = useState<Record<number, boolean>>({});
+  const [chatView, setChatView] = useState(true);
+  const [returnPoint, setReturnPoint] = useState<{thread: number; id: number} | null>(null);
   useEffect(() => setOverrides({}), [threadId]);
+  const initialUnread = useRef<{ thread: number; id?: number } | null>(null);
 
   // Keyboard message nav (N/P) expands the message it lands on and keeps it
   // open. Pointer selection (hover/click) never triggers this, so moving the
@@ -48,6 +60,8 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
   useEffect(() => {
     if (focusedMessageId != null && useUi.getState().messageCursorSource === "keyboard") {
       setOverrides((o) => ({ ...o, [focusedMessageId]: true }));
+      const anchor = document.getElementById(`mm-message-${focusedMessageId}`);
+      if (anchor?.querySelector(".mm-chat-line")) anchor.scrollIntoView({block:"nearest"});
     }
   }, [focusedMessageId]);
 
@@ -93,6 +107,15 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
   // Tauri webview and the browser, so clear the wrapper, any overflowing
   // ancestor, and the document - the reverse of scrollToLatest.
   const scrollerRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const [titleOffscreen,setTitleOffscreen] = useState(false);
+  useEffect(() => {
+    const title = titleRef.current;
+    if (!title || !scrollerRef.current) return;
+    const observer = new IntersectionObserver(([entry]) => setTitleOffscreen(!entry.isIntersecting), {root:scrollerRef.current});
+    observer.observe(title);
+    return () => observer.disconnect();
+  }, [threadId,isLoading,isError]);
   const scrollResetFor = useRef<number | null>(null);
   useLayoutEffect(() => {
     if (!data || scrollResetFor.current === threadId) return;
@@ -157,20 +180,38 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
 
   // Hide the draft that's open in the inline composer so it isn't double-rendered.
   const editingDraftId = useUi((s) => s.editingDraftId);
-  const hiddenDraftId = inlineComposer ? editingDraftId : null;
+  const hiddenDraftId = inlineComposer ? editingDraftId : minimized?.draftId;
   const messages = useMemo(
     () => (data?.messages ?? []).filter((m) => m.id !== hiddenDraftId),
     [data, hiddenDraftId],
   );
+  const latestReplyTarget = useMemo(() => {
+    const recent = [...messages].reverse().filter(m => !m.isDraft);
+    return recent.find(m => !m.isOutgoing) ?? recent[0];
+  }, [messages]);
+  useLayoutEffect(() => {
+    const ui = useUi.getState();
+    if (!latestReplyTarget || !accounts?.length || composer || ui.composer || minimized?.saving ||
+      ui.openThreadId !== threadId || ui.calendarScreen) return;
+    const parent = messages.find(m => m.id === minimized?.replyTo?.id) ?? latestReplyTarget;
+    openComposer({mode:minimized?.mode === "reply_all" ? "reply_all" : "reply",
+      replyTo:parent, accountId:parent.accountId, passive:true});
+  }, [accounts, composer, latestReplyTarget, messages, minimized, openComposer, threadId]);
 
   // Auto mark read shortly after opening.
+  const chat = chatView && messages.length > 1;
+  const parents = useMemo(() => replyParents(chat ? messages : []), [chat, messages]);
+  const contents = useMemo(() => new Map(chat ? messages.map(m => [m.id, chatContent(m)] as const) : []), [chat, messages]);
+
+  const unreadCount = data?.thread.unreadCount;
+  const lastMessageAt = data?.thread.lastMessageAt;
   useEffect(() => {
-    if (!data || data.thread.unreadCount === 0) return;
+    if (!unreadCount) return;
     const t = setTimeout(() => {
       void performThreadAction("mark_read", [threadId]);
     }, 500);
     return () => clearTimeout(t);
-  }, [data, threadId]);
+  }, [unreadCount, lastMessageAt, threadId]);
 
   const position = visibleThreadIds.indexOf(threadId);
 
@@ -189,9 +230,25 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
   }
 
   const lastId = messages[messages.length - 1]?.id;
+  const mailbox = accounts?.find((a) => a.id === data.thread.accountId);
+  const identity = mailbox && { email: mailbox.email, name: accountShortName(mailbox, settings?.accountShortNames), color: accountColor(mailbox, settings?.accountColors) };
+  const participants = new Map(messages.flatMap((m) => [m.from, ...m.to, ...m.cc])
+    .filter((a) => a.email).map((a) => [a.email.toLowerCase(), a]));
+  const jumpTo = (id: number) => {
+    selectMessage(id);
+    setOverrides((previous) => ({ ...previous, [id]: true }));
+    requestAnimationFrame(() => {
+      const target = document.getElementById(`mm-message-${id}`);
+      target?.focus({preventScroll:true});
+      target?.scrollIntoView({block:"center"});
+    });
+  };
   // Where the on-open auto-scroll lands: the first unread message (start of
   // what's new), falling back to the newest one.
-  const anchorId = messages.find((m) => !m.isRead && !m.isDraft)?.id ?? lastId;
+  if (initialUnread.current?.thread !== threadId) {
+    initialUnread.current = {thread: threadId, id: messages.find((m) => !m.isRead && !m.isDraft)?.id};
+  }
+  const anchorId = initialUnread.current.id ?? lastId;
   anchorIsFirstRef.current = anchorId === messages[0]?.id;
   // The message a reply will target, mirrored as a highlight so it's always
   // clear which one is selected. Defaults (nothing hovered/navigated yet) to
@@ -283,20 +340,29 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
   // below ("expand next/previous").
   const isExpanded = (id: number, isRead: boolean) => {
     if (overrides[id] !== undefined) return overrides[id];
-    if (id === lastId) return true;
-    return !isRead;
+    if (id === lastId || id === initialUnread.current?.id) return true;
+    return !isRead && (messages.length <= 5 || id === anchorId);
+  };
+  const replyToMessage = (message: typeof messages[number], mode: "reply" | "reply_all") => {
+    if (sendingReply) return;
+    selectMessage(message.id);
+    if (docked && composer) {
+      set({composer:{...composer,mode,replyTo:message,passive:false}});
+      document.querySelector<HTMLElement>(".mm-dock-body")?.focus({preventScroll:true});
+    }
+    else if (!composer) openComposer({mode,replyTo:message,accountId:message.accountId});
   };
 
   return (
-    <div className="co-fade-in flex min-h-0 flex-1 overflow-hidden">
+    <div className="co-fade-in flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {/* Keyed by thread so switching conversations (auto-advance after
           archive/delete included) replaces the scroll container outright -
           a fresh node is born at scrollTop 0, independent of how the engine
           times scroll clamping while async iframe bodies grow in. */}
       <div key={threadId} ref={scrollerRef} className="min-w-0 flex-1 overflow-y-auto">
-      <div className="mx-auto flex max-w-[860px] flex-col gap-4 px-6 py-6 pb-24">
+      <div className="mm-conversation mx-auto flex max-w-[920px] flex-col gap-4 px-6 pt-6 pb-3">
         <header className="flex items-start justify-between gap-4">
-          <div>
+          <div className="min-w-0">
             <button
               className="mb-2 flex items-center gap-1.5 text-[12px] text-ink-faint hover:text-ink-muted"
               onClick={() => openThread(null)}
@@ -304,7 +370,11 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
               ← {t("thread:back")}
               <kbd className="co-kbd !text-[10px]">Esc</kbd>
             </button>
-            <h1 className="text-[23px] leading-tight font-semibold tracking-tight text-ink">
+            <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+              {messages.length <= 1 && identity && <MailboxBadge mailbox={identity} />}
+              <span>{data.thread.accountEmail}</span>
+            </div>
+            <h1 ref={titleRef} className="break-words text-[23px] leading-tight font-semibold tracking-tight text-ink">
               {data.thread.subject || t("thread:noSubject")}
               {data.thread.isStarred && <span className="ml-2 align-middle text-[16px] text-star">★</span>}
             </h1>
@@ -317,7 +387,7 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
               >
                 {t("thread:messages", { count: messages.length })}
               </button>{" "}
-              · {data.thread.accountEmail} · {relativeTime(data.thread.lastMessageAt)}
+              · {relativeTime(data.thread.lastMessageAt)}
               {unsubMsg && (
                 <>
                   {" · "}
@@ -345,33 +415,72 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
 
         {hasSummary && <AiThreadSummary key={threadId} threadId={threadId} onUseReply={useProposedReply} />}
 
-        <div className="flex flex-col gap-1.5">
-          {messages.map((m) => (
+        {messages.length > 1 && <nav className="mm-thread-tools" aria-label={t("thread:navigation")}>
+          {identity && <MailboxBadge mailbox={identity} />}
+          <div className="mm-reader-modes" role="group" aria-label={t("thread:chat.view")}>
+            <button aria-pressed={chatView} onClick={()=>setChatView(true)}>{t("thread:chat.title")}</button>
+            <button aria-pressed={!chatView} onClick={()=>setChatView(false)}>{t("thread:chat.letters")}</button>
+          </div>
+          <select aria-label={t("thread:jumpMessage")} value=""
+            onChange={(event) => jumpTo(Number(event.target.value))}>
+            <option disabled value="">{t("thread:jumpMessage")}</option>
+            {messages.map((m, idx) => <option key={m.id} value={m.id}>{idx + 1} · {addressName(m.from)} · {longTime(m.date)}</option>)}
+          </select>
+          {!chat && <button type="button" onClick={() => {
+            const expand = messages.some((m) => !isExpanded(m.id, m.isRead));
+            setOverrides(Object.fromEntries(messages.map((m) => [m.id, expand])));
+          }}>{messages.some((m) => !isExpanded(m.id, m.isRead)) ? t("thread:expandAll") : t("thread:collapseAll")}</button>}
+          {chat && returnPoint?.thread===threadId && <button onClick={() => { jumpTo(returnPoint.id); setReturnPoint(null); }}>{t("thread:chat.backReply")}</button>}
+          {titleOffscreen && <span className="mm-nav-subject" title={data.thread.subject}>{data.thread.subject}</span>}
+          <details className="mm-roster"><summary>{t("thread:participants")} · {participants.size}</summary>
+            <ul>{[...participants.values()].map((p) => <li key={p.email}><strong>{addressName(p)}</strong><small>{p.email}</small></li>)}</ul>
+          </details>
+        </nav>}
+        <div className={chat ? "mm-chat-log" : "flex flex-col gap-2"}>
+          {messages.map((m, idx) => (
             <div
               key={m.id}
               ref={(el) => {
                 if (m.id === lastId) lastMsgRef.current = el;
                 if (m.id === anchorId) anchorRef.current = el;
               }}
-              onMouseEnter={() => selectMessage(m.id)}
+              id={`mm-message-${m.id}`}
+              tabIndex={-1}
+              className="mm-message-anchor"
             >
-              <MessageCard
+              {(idx === 0 || new Date(messages[idx - 1].date).toDateString() !== new Date(m.date).toDateString()) &&
+                <div className="mm-day">{longDate(m.date)}</div>}
+              {m.id === initialUnread.current?.id && <div className="mm-new-messages">
+                {t("thread:newMessages")}
+              </div>}
+              {chat && !m.isDraft ? <ChatMessage message={m} content={contents.get(m.id)!}
+                mailboxEmail={data.thread.accountEmail.toLowerCase()} mine={m.isOutgoing || m.from.email.toLowerCase() === data.thread.accountEmail.toLowerCase()}
+                focused={focusedMessageId === m.id} parent={parents.get(m.id)}
+                parentPreview={contents.get(parents.get(m.id)?.id ?? -1)?.text}
+                jump={(id) => { setReturnPoint({thread:threadId,id:m.id}); jumpTo(id); }}
+                reply={(!composer || docked) ? mode=>replyToMessage(m,mode) : undefined} replyLocked={sendingReply}
+              /> : <MessageCard
                 message={m}
                 focused={selectedId === m.id}
                 expanded={isExpanded(m.id, m.isRead)}
+                onReply={!m.isDraft && (!composer || docked) ? mode=>replyToMessage(m,mode) : undefined} replyLocked={sendingReply}
                 onEditDraft={m.isDraft ? () => void editDraft(m.id) : undefined}
                 onDeleteDraft={m.isDraft ? () => void deleteDraft(m.id) : undefined}
                 onToggle={() => {
                   selectMessage(m.id);
                   setOverrides((o) => ({ ...o, [m.id]: !isExpanded(m.id, m.isRead) }));
                 }}
-              />
+              />}
             </div>
           ))}
         </div>
 
-        {inlineComposer && composer && (
+        {inlineComposer && composer && !docked && (
           <InlineComposerAnchor>
+            {chat && composer.replyTo && <div className="mm-compose-context">
+              <button onClick={()=>jumpTo(composer.replyTo!.id)}>↩ {t("thread:chat.replyTo",{name:addressName(composer.replyTo.from)})}</button>
+              <span>{contents.get(composer.replyTo.id)?.text.slice(0,120)}</span>
+            </div>}
             <Composer
               key={`${composer.mode}-${composer.replyTo?.id ?? "new"}-${composer.draftId ?? 0}`}
               state={composer}
@@ -380,16 +489,15 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
           </InlineComposerAnchor>
         )}
 
-        <footer className="mt-2 flex items-center gap-2 text-[12px] text-ink-faint">
-          <kbd className="co-kbd">↵</kbd> {t("thread:footer.replyAll")} · <kbd className="co-kbd">R</kbd> {t("thread:footer.reply")} ·{" "}
-          <kbd className="co-kbd">F</kbd> {t("thread:footer.forward")} · <kbd className="co-kbd">E</kbd> {t("thread:footer.done")} ·{" "}
-          <kbd className="co-kbd">H</kbd> {t("thread:footer.snooze")} · <kbd className="co-kbd">{MOD_LABEL}J</kbd> {t("thread:footer.summarize")} ·{" "}
-          <kbd className="co-kbd">↑</kbd>
-          <kbd className="co-kbd">↓</kbd> {t("thread:footer.message")} · <kbd className="co-kbd">J</kbd>
-          <kbd className="co-kbd">K</kbd> {t("thread:footer.nextPrev")}
-        </footer>
       </div>
       </div>
+      {docked && composer.replyTo && <section className="mm-reply-dock" aria-label={t("compose:replyMode")}>
+        <div className="mm-reply-dock-inner">
+            <Composer key={`chat-${threadId}-${composerSession}`} state={composer} inline
+              chatReply={{excerpt:(contents.get(composer.replyTo.id) ?? chatContent(composer.replyTo)).text, jump:()=>jumpTo(composer.replyTo!.id)}}
+              onSendingChange={setSendingReply}/>
+        </div>
+      </section>}
     </div>
   );
 }

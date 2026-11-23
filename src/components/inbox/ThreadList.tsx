@@ -147,7 +147,7 @@ export function ThreadList({
   const hoverTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const handleRowHover = useCallback((id: number | null) => {
     if (hoverTimer.current) clearTimeout(hoverTimer.current);
-    hoverTimer.current = id == null ? null : setTimeout(() => prefetchThread(id), 80);
+    hoverTimer.current = id == null ? null : setTimeout(() => prefetchThread(id), 240);
   }, []);
   useEffect(
     () => () => {

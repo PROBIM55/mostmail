@@ -1,6 +1,10 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toggleSidebar } from "./sidebar";
 import { useUi } from "../stores/ui";
+
+beforeEach(() => {
+  useUi.getState().set({ sidebarOpen: false, sidebarPinned: false });
+});
 
 afterEach(() => {
   useUi.getState().set({ sidebarOpen: false, sidebarPinned: false });
@@ -43,8 +47,8 @@ describe("sidebar toggle", () => {
     const setItem = vi.fn();
     vi.stubGlobal("localStorage", { setItem });
     useUi.getState().set({ sidebarPinned: true });
-    expect(setItem).toHaveBeenCalledWith("comail.sidebarPinned", "true");
+    expect(setItem).toHaveBeenCalledWith("mostmail.sidebarPinned", "true");
     useUi.getState().set({ sidebarPinned: false });
-    expect(setItem).toHaveBeenCalledWith("comail.sidebarPinned", "false");
+    expect(setItem).toHaveBeenCalledWith("mostmail.sidebarPinned", "false");
   });
 });

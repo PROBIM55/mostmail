@@ -3,7 +3,8 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { call } from "../../ipc/commands";
 import { errorMessage } from "../../ipc/errors";
-import type { Account, Provider, Settings, SyncState } from "../../ipc/types";
+import type { Account, Settings, SyncState } from "../../ipc/types";
+import { useOAuth } from "../onboarding/connect";
 import { accountColor, accountLabel } from "../../lib/format";
 import { queryClient } from "../../queries/client";
 import { useAccounts, useSettings } from "../../queries/hooks";
@@ -45,37 +46,13 @@ export function AccountsSection() {
   const { data: settings } = useSettings();
   const pushToast = useUi((s) => s.pushToast);
   const set = useUi((s) => s.set);
-  const [oauthBusy, setOauthBusy] = useState<Provider | null>(null);
+  const oauth = useOAuth();
   const [editing, setEditing] = useState<Account | null>(null);
   const [reauthId, setReauthId] = useState<number | null>(null);
 
-  const oauth = async (provider: "gmail" | "microsoft") => {
-    setOauthBusy(provider);
-    try {
-      await call("start_oauth", { provider });
-      await queryClient.invalidateQueries({ queryKey: ["accounts"] });
-      pushToast({ kind: "info", message: t("settings:accounts.connected") });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : t("errors:oauthFailed");
-      if (!message.includes("sign-in cancelled")) {
-        pushToast(
-          message.includes("no OAuth app configured")
-            ? { kind: "info", message: t("settings:accounts.configureOauthFirst"), durationMs: 6000 }
-            : { kind: "error", message },
-        );
-      }
-    } finally {
-      setOauthBusy(null);
-    }
-  };
-
-  const cancelOauth = () => {
-    void call("cancel_oauth", {}).catch(() => {});
-  };
-
   const reauth = async (accountId: number, email: string) => {
     if (reauthId === accountId) {
-      cancelOauth();
+      oauth.cancel();
       return;
     }
     setReauthId(accountId);
@@ -108,25 +85,26 @@ export function AccountsSection() {
             {/* Not `busy`: while waiting the button stays clickable to cancel. */}
             <Button
               size="sm"
-              disabled={oauthBusy != null && oauthBusy !== "gmail"}
-              onClick={() => (oauthBusy === "gmail" ? cancelOauth() : void oauth("gmail"))}
+              disabled={reauthId !== null || (oauth.busy != null && oauth.busy !== "gmail")}
+              onClick={() => (oauth.busy === "gmail" ? oauth.cancel() : void oauth.start("gmail"))}
             >
-              {oauthBusy === "gmail"
+              {oauth.busy === "gmail"
                 ? t("settings:accounts.cancelWaiting", { waiting: t("settings:accounts.waitingGoogle") })
                 : t("settings:accounts.signInGoogle")}
             </Button>
             <Button
               size="sm"
-              disabled={oauthBusy != null && oauthBusy !== "microsoft"}
-              onClick={() => (oauthBusy === "microsoft" ? cancelOauth() : void oauth("microsoft"))}
+              disabled={reauthId !== null || (oauth.busy != null && oauth.busy !== "microsoft")}
+              onClick={() => (oauth.busy === "microsoft" ? oauth.cancel() : void oauth.start("microsoft"))}
             >
-              {oauthBusy === "microsoft"
+              {oauth.busy === "microsoft"
                 ? t("settings:accounts.cancelWaiting", { waiting: t("settings:accounts.waitingMicrosoft") })
                 : t("settings:accounts.signInMicrosoft")}
             </Button>
           </>
         }
       >
+        {oauth.registration}
         {list.length === 0 ? (
           <div className="p-4">
             <EmptyState icon="users" title={t("settings:accounts.empty")} />
@@ -139,7 +117,7 @@ export function AccountsSection() {
                 account={a}
                 settings={settings}
                 reauthBusy={reauthId === a.id}
-                reauthDisabled={reauthId != null && reauthId !== a.id}
+                reauthDisabled={oauth.busy !== null || (reauthId != null && reauthId !== a.id)}
                 onReauth={() => void reauth(a.id, a.email)}
                 onEdit={() => setEditing(a)}
               />
@@ -184,9 +162,24 @@ function AccountRow({
   onEdit: () => void;
 }) {
   const { t } = useTranslation();
+  const pushToast = useUi(s => s.pushToast);
+  const [contactSync, setContactSync] = useState(false);
+  const [contactCount, setContactCount] = useState<number>();
   const name = settings?.accountShortNames?.[String(a.id)] || accountLabel(a);
   const color = accountColor(a, settings?.accountColors);
   const signedOut = a.syncState === "needs_reauth";
+  const syncContacts = async () => {
+    setContactSync(true);
+    try {
+      const count = await call("sync_address_book", { accountId: a.id, grant: a.provider === "gmail" });
+      setContactCount(count);
+      pushToast({ kind: "info", message: t("settings:accounts.addressBookDone", { count }) });
+    } catch (err) {
+      pushToast({ kind: "error", message: t("settings:accounts.addressBookFailed", { detail: errorMessage(err) }) });
+    } finally {
+      setContactSync(false);
+    }
+  };
   return (
     <li className={`flex items-center gap-3 px-4 py-3 ${signedOut ? "bg-danger/5" : ""}`}>
       <span
@@ -212,6 +205,7 @@ function AccountRow({
                 ? t("settings:accounts.statusOk")
                 : t(`common:syncState.${a.syncState}`)}
           </span>
+          {contactCount !== undefined && <span> · {t("settings:accounts.addressBookDone", { count: contactCount })}</span>}
         </span>
       </span>
       {signedOut && a.provider !== "imap" && (
@@ -221,6 +215,10 @@ function AccountRow({
             : t("common:reauthBanner.action", { provider: t(`settings:accounts.provider.${a.provider}`) })}
         </Button>
       )}
+      {a.provider === "gmail" && a.authKind === "oauth2" && <Button size="sm" icon="users" busy={contactSync}
+        disabled={reauthDisabled || reauthBusy} onClick={() => void syncContacts()}>
+        {t("settings:accounts.addressBookSync")}
+      </Button>}
       <Button size="sm" icon="edit" onClick={onEdit}>
         {t("settings:accounts.edit")}
       </Button>

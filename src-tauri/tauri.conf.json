@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Comail",
+  "productName": "MostMail",
   "version": "0.2.44",
-  "identifier": "com.deanoss.comail",
+  "identifier": "io.github.probim55.mostmail",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -14,7 +14,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Comail",
+        "title": "MostMail",
         "width": 1200,
         "height": 800,
         "minWidth": 720,
@@ -28,11 +28,12 @@
   },
   "bundle": {
     "active": true,
+    "licenseFile": "../LICENSE",
     "targets": [
       "deb",
       "appimage"
     ],
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -61,12 +62,6 @@
       "desktop": {
         "schemes": ["mailto"]
       }
-    },
-    "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEU0MUYwODhGNzhDQTA0NzQKUldSMEJNcDRqd2dmNUFRenVJYkE3ZDZFZWdXSUNscmQ3VS9iMFBBa2FIRXlGTDhuWDFYdTUxU0UK",
-      "endpoints": [
-        "https://github.com/NextOSP/comail/releases/latest/download/latest.json"
-      ]
     }
   }
 }

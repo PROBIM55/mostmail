@@ -91,6 +91,8 @@ export interface ToastItem {
 
 export interface ComposerState {
   mode: ComposeMode;
+  /** The default reply field is visible while keyboard shortcuts still belong to the reader. */
+  passive?: boolean;
   draftId?: number;
   accountId?: number;
   /** message being replied to / forwarded */
@@ -98,6 +100,8 @@ export interface ComposerState {
   /** Plain text (usually a passage selected from the thread) to seed the body
    *  as a leading blockquote. Ignored when `initial` is present (reopened draft). */
   prefillQuote?: string;
+  /** Parent and mode of a minimized reply before a message action retargets it. */
+  previousReplyIdentity?: string;
   initial?: {
     to?: Address[];
     cc?: Address[];
@@ -108,6 +112,8 @@ export interface ComposerState {
     /** rich body; wins over `body` when present */
     bodyHtml?: string;
     attachments?: DraftAttachment[];
+    quoteRemoved?: boolean;
+    unsaved?: boolean;
   };
 }
 
@@ -163,6 +169,8 @@ interface UiState {
   /** show the add-account (onboarding) form as a modal on demand */
   addAccountOpen: boolean;
   composer: ComposerState | null;
+  composerSession: number;
+  minimizedReplies: Partial<Record<number, ComposerState & { saving?: boolean; reopen?: ComposerState }>>;
   composerDirty: boolean;
   composerConfirmOpen: boolean;
   /** id of the draft the open composer is editing (set on first save; hides its card in the thread) */
@@ -301,12 +309,14 @@ export const useUi = create<UiState>((set, get) => ({
   paletteOpen: false,
   helpOpen: false,
   sidebarOpen: false,
-  sidebarPinned: loadCalendarPref<unknown>("comail.sidebarPinned", false) === true,
+  sidebarPinned: loadCalendarPref<unknown>("mostmail.sidebarPinned", true) === true,
   panel: null,
   settingsTab: null,
   splitTarget: null,
   addAccountOpen: false,
   composer: null,
+  composerSession: 0,
+  minimizedReplies: {},
   composerDirty: false,
   composerConfirmOpen: false,
   editingDraftId: null,
@@ -480,13 +490,35 @@ export const useUi = create<UiState>((set, get) => ({
           },
     ),
 
-  openComposer: (c) =>
-    set({
-      composer: c,
-      composerDirty: false,
+  openComposer: (c) => set((s) => {
+    const minimizedReplies = { ...s.minimizedReplies };
+    const idle = s.composer;
+    if (idle?.passive && idle.replyTo && (idle.draftId || idle.initial)) {
+      minimizedReplies[idle.replyTo.threadId] = idle;
+    }
+    const sameDraft = c.draftId == null ? undefined :
+      Object.entries(minimizedReplies).find(([,reply]) => reply?.draftId === c.draftId);
+    const thread = sameDraft ? Number(sameDraft[0]) : c.replyTo?.threadId;
+    const previous = thread != null ? minimizedReplies[thread] : undefined;
+    if (thread != null && previous?.saving) {
+      minimizedReplies[thread] = { ...previous, reopen:c };
+      return { minimizedReplies };
+    }
+    let composer = c;
+    if (previous && thread != null && (sameDraft || (!c.initial && !c.draftId && (c.mode === "reply" || c.mode === "reply_all")))) {
+      // A draft card may have loaded its initial fields just before the park save finished.
+      composer = { ...previous, ...(sameDraft ? {} : c), previousReplyIdentity: previous.replyTo?.id + "/" + previous.mode };
+      delete minimizedReplies[thread];
+    }
+    return {
+      minimizedReplies,
+      composer:{...composer, passive:c.passive ?? false},
+      composerSession:s.composerSession + 1,
+      composerDirty: composer.initial?.unsaved ?? false,
       composerConfirmOpen: false,
-      editingDraftId: c.draftId ?? null,
-    }),
+      editingDraftId: composer.draftId ?? null,
+    };
+  }),
   closeComposer: () =>
     set({ composer: null, composerDirty: false, composerConfirmOpen: false, editingDraftId: null }),
 
@@ -518,7 +550,7 @@ export const useUi = create<UiState>((set, get) => ({
 // Persist the calendar view prefs whenever they change.
 useUi.subscribe((s, prev) => {
   if (s.sidebarPinned !== prev.sidebarPinned)
-    saveCalendarPref("comail.sidebarPinned", s.sidebarPinned);
+    saveCalendarPref("mostmail.sidebarPinned", s.sidebarPinned);
   if (s.calendarSidebar !== prev.calendarSidebar)
     saveCalendarPref("comail.calendarSidebar", s.calendarSidebar);
   if (s.calendarHidden !== prev.calendarHidden)

@@ -5,15 +5,17 @@ import {
   useImperativeHandle,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { captureOutsideSelection } from "../../lib/selection";
 import { stripFormatting, textToHtml } from "../../lib/richtext";
 import { activeMention } from "../../lib/mentions";
+import { SIGNATURE_CLASS } from "../../lib/signatures";
 import { addressName, IS_MAC } from "../../lib/format";
-import { call } from "../../ipc/commands";
 import type { Address } from "../../ipc/types";
 import { Button } from "../ui/Button";
+import { useContactMatches } from "./useContactMatches";
 
 export interface RichBodyHandle {
   focus(): void;
@@ -67,10 +69,15 @@ type Cmd =
 export const RichBody = forwardRef<
   RichBodyHandle,
   {
-    value: string;
-    onChange: (html: string) => void;
+    value?: string;
+    replacement?: { html: string };
+    accountId?: number;
+    accountEmail?: string;
+    onChange: (html: string, empty: boolean) => void;
     placeholder: string;
     minHeightClass: string;
+    compactToolbar?: boolean;
+    toolbarExtras?: ReactNode;
     /** ";shortcut " typed inline: return the replacement text, or null. */
     expandShortcut?: (shortcut: string) => string | null;
     /** A colleague picked from the "@" mention menu - add them as a recipient. */
@@ -79,13 +86,14 @@ export const RichBody = forwardRef<
     onBlur?: () => void;
   }
 >(function RichBody(
-  { value, onChange, placeholder, minHeightClass, expandShortcut, onMention, onBlur },
+  { value, replacement, accountId, accountEmail, onChange, placeholder, minHeightClass, compactToolbar, toolbarExtras, expandShortcut, onMention, onBlur },
   ref,
 ) {
   const { t } = useTranslation();
   const elRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const lastEmittedRef = useRef(value);
+  const externalHtml = replacement?.html ?? value ?? "";
+  const lastEmittedRef = useRef(externalHtml);
   // Selection captured when a popover opens (inputs steal focus, so we restore
   // the editor's range before applying the command).
   const savedRangeRef = useRef<Range | null>(null);
@@ -104,7 +112,7 @@ export const RichBody = forwardRef<
     left: number;
     top: number;
   } | null>(null);
-  const [hits, setHits] = useState<Address[]>([]);
+  const hits = useContactMatches(accountId, accountEmail, mention?.query ?? null);
   const [mentionCursor, setMentionCursor] = useState(0);
   // Open only once we actually have colleagues to show (a bare "@" matches none).
   const mentionOpen = mention != null && hits.length > 0;
@@ -117,19 +125,40 @@ export const RichBody = forwardRef<
   // never fights the caret).
   useEffect(() => {
     const el = elRef.current;
-    if (el && el.innerHTML !== value) {
-      el.innerHTML = value;
-      lastEmittedRef.current = value;
+    if (el && lastEmittedRef.current !== externalHtml) {
+      el.innerHTML = externalHtml;
+      lastEmittedRef.current = externalHtml;
       refreshEmpty(el);
     }
-  }, [value, refreshEmpty]);
+  }, [externalHtml, replacement, refreshEmpty]);
+
+  useEffect(() => {
+    const el = elRef.current;
+    if (el) {
+      el.innerHTML = lastEmittedRef.current;
+      refreshEmpty(el);
+    }
+  }, [refreshEmpty]);
 
   const emit = useCallback(() => {
     const el = elRef.current;
-    if (!el || el.innerHTML === lastEmittedRef.current) return;
-    lastEmittedRef.current = el.innerHTML;
+    if (!el) return;
+    const html = el.innerHTML;
+    if (html === lastEmittedRef.current) return;
+    lastEmittedRef.current = html;
     refreshEmpty(el);
-    onChange(el.innerHTML);
+    const sig = el.querySelector("." + SIGNATURE_CLASS);
+    const text = sig ? document.createTreeWalker(el, NodeFilter.SHOW_TEXT) : null;
+    let hasText = !text && !!el.textContent?.trim();
+    if (text) {
+      for (let node = text.nextNode(); node; node = text.nextNode()) {
+        if (!sig?.contains(node) && node.textContent?.trim()) {
+          hasText = true;
+          break;
+        }
+      }
+    }
+    onChange(html, !hasText && !Array.from(el.querySelectorAll("img")).some(img => !sig?.contains(img)));
   }, [onChange, refreshEmpty]);
 
   /**
@@ -296,7 +325,7 @@ export const RichBody = forwardRef<
   };
 
   const refreshActive = () => {
-    setActive({
+    const next = {
       bold: document.queryCommandState("bold"),
       italic: document.queryCommandState("italic"),
       underline: document.queryCommandState("underline"),
@@ -304,7 +333,9 @@ export const RichBody = forwardRef<
       insertUnorderedList: document.queryCommandState("insertUnorderedList"),
       insertOrderedList: document.queryCommandState("insertOrderedList"),
       blockquote: document.queryCommandValue("formatBlock").toLowerCase() === "blockquote",
-    });
+    };
+    setActive(previous =>
+      (Object.keys(next) as (keyof typeof next)[]).every(key => previous[key] === next[key]) ? previous : next);
   };
 
   // Toolbar states follow the caret; also remember the last in-editor caret so
@@ -316,11 +347,11 @@ export const RichBody = forwardRef<
       const sel = document.getSelection();
       if (!el || !sel?.anchorNode || !el.contains(sel.anchorNode)) return;
       if (sel.rangeCount) savedRangeRef.current = sel.getRangeAt(0).cloneRange();
-      refreshActive();
+      if (!compactToolbar) refreshActive();
     };
     document.addEventListener("selectionchange", handler);
     return () => document.removeEventListener("selectionchange", handler);
-  }, []);
+  }, [compactToolbar]);
 
   /** Focus the editor and guarantee a selection range *inside* it, so an
    *  insertion has somewhere to land. When called after focus has been elsewhere
@@ -522,27 +553,9 @@ export const RichBody = forwardRef<
     setMention({ query: match.query, startNode, startOffset: idx, left, top });
   };
 
-  // Debounced colleague lookup for the active mention (same source and cadence
-  // as the recipient field's autocomplete).
   useEffect(() => {
-    if (!mention) {
-      setHits([]);
-      return;
-    }
-    let cancelled = false;
-    const id = setTimeout(() => {
-      void call("list_contacts", { prefix: mention.query, limit: 6 }).then((res) => {
-        if (!cancelled) {
-          setHits(res);
-          setMentionCursor(0);
-        }
-      });
-    }, 150);
-    return () => {
-      cancelled = true;
-      clearTimeout(id);
-    };
-  }, [mention?.query]);
+    setMentionCursor(0);
+  }, [mention?.query, accountId, accountEmail]);
 
   /** Replace the typed "@query" with an atomic mention chip and add the
    *  colleague to the recipients. */
@@ -712,7 +725,7 @@ export const RichBody = forwardRef<
   return (
     <div className="flex min-h-0 flex-col">
       {/* toolbar */}
-      <div className="relative flex items-center gap-0.5 pt-2 pb-1" data-testid="fmt-toolbar">
+      <div className={compactToolbar && !linkOpen ? "hidden" : "relative flex items-center gap-0.5 pt-2 pb-1"} data-testid="fmt-toolbar">
         {buttons.map((b) => (
           <button
             key={b.cmd}
@@ -756,6 +769,7 @@ export const RichBody = forwardRef<
           </svg>
         </button>
 
+        {toolbarExtras}
         {linkOpen && (
           <div
             className="co-pop-in absolute top-9 left-0 z-20 flex items-center gap-1.5 rounded-card border border-hairline bg-bg1 p-1 shadow-elev-2"
@@ -822,11 +836,13 @@ export const RichBody = forwardRef<
             }
             if (e.key === "Enter" || e.key === "Tab") {
               e.preventDefault();
-              insertMention(hits[mentionCursor]);
+              e.stopPropagation();
+              insertMention(hits[Math.min(mentionCursor, hits.length - 1)]);
               return;
             }
             if (e.key === "Escape") {
               e.preventDefault();
+              e.stopPropagation();
               closeMention();
               return;
             }
@@ -845,6 +861,7 @@ export const RichBody = forwardRef<
           ) {
             if (!(e.nativeEvent as KeyboardEvent).isComposing && maybeExpandSnippet(true)) {
               e.preventDefault();
+              e.stopPropagation();
             }
           }
         }}

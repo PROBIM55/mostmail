@@ -821,6 +821,9 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
     let automation_note = row.get::<_, String>("local_body_note")?;
     Ok(MessageDetail {
         id: row.get("id")?,
+        internet_message_id: row.get("message_id")?,
+        reply_parent_mid: row.get("reply_parent_mid")?,
+        draft_parent_id: row.get("draft_parent_id")?,
         thread_id: row.get::<_, Option<i64>>("thread_id")?.unwrap_or(0),
         account_id: row.get("account_id")?,
         from: Address {
@@ -862,6 +865,7 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
 /// active send action. Kept as a shared fragment so `detail` and
 /// `list_for_thread` expose the same columns `detail_from_row` reads.
 const SEND_STATE_COLS: &str = "
+    (SELECT dm.in_reply_to_message_id FROM drafts_meta dm WHERE dm.message_id = m.id AND dm.mode IN ('reply','reply_all')) AS draft_parent_id,
     (SELECT CASE WHEN pa.state = 'failed' OR pa.last_error IS NOT NULL
                  THEN 'failed' ELSE 'queued' END
      FROM pending_actions pa

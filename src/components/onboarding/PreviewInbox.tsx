@@ -585,7 +585,7 @@ function SearchView({ ask }: { ask: boolean }) {
             </p>
             <div className="mt-3 flex items-center gap-1.5 text-xs text-ink-faint">
               {t("onboarding:preview.search.sources")}
-              <span className="co-chip !py-0.5 !text-xs">Q3 roadmap review - final deck</span>
+              <span className="co-chip !py-0.5 !text-xs">{results[0]?.subject}</span>
             </div>
           </AiSurface>
         </div>

@@ -67,13 +67,14 @@ fn resolve_lang(setting: &str) -> String {
 /// Add a match arm per language as catalogs are added on the frontend.
 fn tray_labels(lang: &str) -> (String, String) {
     let (open, quit) = match lang {
+        "ru" => ("Открыть", "Выйти"),
         "es" => ("Abrir", "Salir"),
         "fr" => ("Ouvrir", "Quitter"),
         "zh" => ("打开", "退出"),
         "vi" => ("Mở", "Thoát"),
         _ => ("Open", "Quit"),
     };
-    (format!("{open} Comail"), format!("{quit} Comail"))
+    (format!("{open} MostMail"), format!("{quit} MostMail"))
 }
 
 pub struct AppState {
@@ -227,7 +228,6 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         // Remember the main window's geometry across restarts. VISIBLE is
         // deliberately left out of the flags: the window launches hidden
@@ -250,9 +250,7 @@ pub fn run() {
         // while the app runs focuses the existing window instead of spawning a
         // second copy; the forwarded argv carries the link on Linux/Windows.
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.set_focus();
-            }
+            show_main(app);
             if let Some(url) = mailto_from_args(args) {
                 forward_mailto(app, &url);
             }
@@ -336,7 +334,7 @@ pub fn run() {
             TrayIconBuilder::with_id("comail-tray")
                 .icon(tray_icon)
                 .icon_as_template(cfg!(target_os = "macos"))
-                .tooltip("Comail")
+                .tooltip("MostMail")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
@@ -366,6 +364,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            commands::mostmail_notification_test,
             commands::ui_ready,
             commands::cinema_close,
             commands::list_accounts,
@@ -397,6 +396,8 @@ pub fn run() {
             commands::delete_draft,
             commands::queue_send,
             commands::list_contacts,
+            commands::sync_address_book,
+            commands::search_exchange_directory,
             commands::suggest_contacts,
             commands::search,
             commands::warm_search_embedding,

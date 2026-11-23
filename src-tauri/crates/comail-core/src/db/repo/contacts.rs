@@ -232,13 +232,80 @@ pub fn autocomplete(
     account_id: Option<i64>,
     limit: i64,
 ) -> Result<Vec<Address>> {
-    Ok(suggest(conn, prefix, account_id, limit)?
-        .into_iter()
-        .map(|c| Address {
-            name: c.name,
-            email: c.email,
-        })
-        .collect())
+    let mut addresses = Vec::new();
+    if let Some(account_id) = account_id {
+        let mut args: Vec<Box<dyn rusqlite::types::ToSql>> =
+            vec![Box::new(account_id), Box::new(limit)];
+        let predicate = folded_clauses(prefix, &mut args).unwrap_or_else(|| "1".into());
+        let sql = format!(
+            "SELECT email,name FROM address_book_contacts WHERE account_id=?1
+            AND {predicate} ORDER BY name IS NULL, folded, email LIMIT ?2"
+        );
+        addresses = conn
+            .prepare(&sql)?
+            .query_map(rusqlite::params_from_iter(args.iter()), |row| {
+                Ok(Address {
+                    email: row.get(0)?,
+                    name: row.get(1)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+    }
+    if addresses.len() < limit as usize {
+        for contact in suggest(conn, prefix, account_id, limit)? {
+            if !addresses
+                .iter()
+                .any(|a| a.email.eq_ignore_ascii_case(&contact.email))
+            {
+                addresses.push(Address {
+                    name: contact.name,
+                    email: contact.email,
+                });
+            }
+            if addresses.len() == limit as usize {
+                break;
+            }
+        }
+    }
+    Ok(addresses)
+}
+
+pub fn replace_address_book(
+    conn: &mut Connection,
+    account_id: i64,
+    contacts: Vec<Address>,
+) -> Result<usize> {
+    let tx = conn.transaction()?;
+    tx.execute(
+        "DELETE FROM address_book_contacts WHERE account_id=?1",
+        [account_id],
+    )?;
+    let total = {
+        let mut insert = tx.prepare(
+            "INSERT OR IGNORE INTO address_book_contacts(account_id,email,name,folded)
+            VALUES(?1,?2,?3,?4)",
+        )?;
+        let mut total = 0;
+        for Address { email, name } in contacts {
+            let email = email.trim();
+            if !email.split_once('@').is_some_and(|(local, domain)| {
+                !local.is_empty() && !domain.is_empty() && !domain.contains('@')
+            }) || email.chars().any(char::is_whitespace)
+                || email.len() > 320
+            {
+                continue;
+            }
+            let name = name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty() && name.len() <= 512);
+            let folded = fold(&format!("{} {email}", name.unwrap_or("")));
+            total += insert.execute(rusqlite::params![account_id, email, name, folded])?;
+        }
+        total
+    };
+    tx.commit()?;
+    Ok(total)
 }
 
 /// Affinity score (send_count*3 + recv_count) per email, for the given
@@ -342,6 +409,59 @@ mod tests {
         // Global (view-all): both surface.
         let all = autocomplete(&c, "a", None, 10).unwrap();
         assert_eq!(all.len(), 2);
+    }
+
+    #[test]
+    fn address_book_refresh_preserves_scope_and_correspondence() {
+        let mut conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute(
+            "INSERT INTO accounts (id,email,provider,auth_kind,username,imap_host,imap_port,smtp_host,smtp_port,created_at)
+             VALUES (2,'two@test.dev','imap','password','two','h',993,'h',587,0)", [],
+        ).unwrap();
+        harvest(
+            &conn,
+            1,
+            &addr("same@example.org", Some("History name")),
+            true,
+            100,
+        )
+        .unwrap();
+        replace_address_book(
+            &mut conn,
+            1,
+            vec![
+                addr("same@example.org", Some("МОСТ — Иван")),
+                addr("only1@example.org", Some("Мария")),
+            ],
+        )
+        .unwrap();
+        replace_address_book(
+            &mut conn,
+            2,
+            vec![
+                addr("same@example.org", Some("ЗМК — Иван")),
+                addr("only2@example.org", Some("Анна")),
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(
+            autocomplete(&conn, "иван", Some(1), 8).unwrap(),
+            [addr("same@example.org", Some("МОСТ — Иван"))]
+        );
+        assert_eq!(
+            autocomplete(&conn, "иван", Some(2), 8).unwrap(),
+            [addr("same@example.org", Some("ЗМК — Иван"))]
+        );
+        assert_eq!(autocomplete(&conn, "", Some(2), 8).unwrap().len(), 2);
+        assert!(autocomplete(&conn, "Анна", Some(1), 8).unwrap().is_empty());
+        replace_address_book(&mut conn, 1, vec![]).unwrap();
+        assert_eq!(
+            autocomplete(&conn, "same", Some(1), 8).unwrap(),
+            [addr("same@example.org", Some("History name"))]
+        );
+        assert_eq!(autocomplete(&conn, "иван", Some(2), 8).unwrap().len(), 1);
     }
 
     const DAY: i64 = 86_400_000;

@@ -3,13 +3,33 @@
     "fastmail": "Fastmail",
     "icloud": "iCloud",
     "gmail": "Gmail",
+    "yandex": "Yandex Mail",
+    "mailru": "Mail.ru",
     "custom": "Custom"
   },
   "note": {
     "fastmail": "Use an app password from Fastmail settings.",
-    "icloud": "Requires an app-specific password from appleid.apple.com.",
-    "gmail": "Enable IMAP in Gmail settings and use an app password."
+    "icloud": "Create an app-specific password in Apple Account settings.",
+    "yandex": "Enable IMAP in Yandex Mail settings and create a mail app password.",
+    "mailru": "Create a password for an external mail app in Mail settings.",
+    "gmail": "Manual sign-in requires a 16-character Google app password. You can create one with 2-Step Verification if your account allows it."
   },
+  "googleSetup": {
+    "title": "Connect Gmail to MostMail",
+    "body": "Register MostMail once in Google Cloud as a Desktop app and download its client JSON. While testing, add your Gmail address to Test users. If you already have the file, choose it to continue to Google.",
+    "console": "Open Google Cloud",
+    "mailPermission": "Google confirmed sign-in. To connect the mailbox, sign in again and grant MostMail access to Gmail.",
+    "offlinePermission": "Google did not grant background access. Sign in again and approve access for MostMail.",
+    "import": "Choose JSON and sign in",
+    "invalid": "Choose the Desktop app OAuth client JSON downloaded from Google Cloud.",
+    "denied": "Google did not grant access. Check the selected account. In testing mode, the address must be on the test users list.",
+    "invalidClient": "Google rejected the MostMail registration. Check the client ID and secret in account settings.",
+    "timeout": "The sign-in timed out. Choose Sign in with Google again and complete sign-in in the browser.",
+    "environment": "Set COMAIL_GOOGLE_CLIENT_SECRET for the client in COMAIL_GOOGLE_CLIENT_ID, or remove the override to use a Google Cloud JSON file.",
+    "appPassword": "Google app password",
+    "advanced": "Sign in with Google using your own OAuth client"
+  },
+  "appPasswordHelp": "How to create an app password",
   "settingsTitle": "Settings (Ctrl+,)",
   "settingsAria": "Settings",
   "closeAria": "Close",
@@ -26,6 +46,8 @@
     "email": "Email",
     "displayName": "Sender name",
     "password": "Password",
+    "appPassword": "App password",
+    "login": "Server login (if different from the email address)",
     "imapHost": "IMAP host",
     "smtpHost": "SMTP host",
     "port": "Port"
@@ -58,7 +80,8 @@
     "connect": {
       "title": "Bring your inbox.",
       "body": "Comail talks to your provider directly. Your password and mail never leave this computer.",
-      "imap": "Other provider (IMAP)",
+      "imap": "Gmail, Yandex Mail, Mail.ru and other IMAP accounts",
+      "oauthAdvanced": "Browser sign-in with your own OAuth registration",
       "waiting": "Waiting for your browser…",
       "waitingHint": "Finish signing in, then come back here.",
       "cancel": "Cancel",

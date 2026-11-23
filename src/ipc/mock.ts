@@ -1467,7 +1467,7 @@ const DEFAULT_MOCK_SETTINGS: Settings = {
   theme: "system",
   accentColor: "violet",
   fontFamily: "",
-  language: "system",
+  language: "ru",
   calendarWeekStart: "monday",
   inboxUi: "classic",
   showSenderPhotos: true,
@@ -1493,6 +1493,7 @@ const DEFAULT_MOCK_SETTINGS: Settings = {
   aiQuickReplies: true,
   voiceDrafting: false,
   voiceProfile: "",
+  proofreadInstructions: "",
   voiceLearnedAt: 0,
   meetingNotifyLeadMinutes: 10,
   notificationsEnabled: true,
@@ -3060,6 +3061,12 @@ export async function mockInvoke(
       });
       return delay(hits.slice(0, limit));
     }
+
+    case "sync_address_book":
+      return delay(allContacts(a.accountId as number).length);
+
+    case "search_exchange_directory":
+      return delay([]);
 
     case "suggest_contacts":
       return delay(

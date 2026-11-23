@@ -77,6 +77,17 @@ pub struct AccountConfig {
     pub smtp_port: u16,
 }
 
+impl AccountConfig {
+    /// The local corporate Exchange adapter saves Sent on the server itself.
+    pub fn is_most_bridge(&self) -> bool {
+        self.imap_host == "127.0.0.1"
+            && self.imap_port == 17993
+            && self.smtp_host == "127.0.0.1"
+            && self.smtp_port == 17587
+            && self.username.starts_with("mostmail-")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Address {
     pub name: Option<String>,
@@ -155,6 +166,9 @@ pub struct AttachmentMeta {
 #[serde(rename_all = "camelCase")]
 pub struct MessageDetail {
     pub id: i64,
+    pub internet_message_id: Option<String>,
+    pub reply_parent_mid: Option<String>,
+    pub draft_parent_id: Option<i64>,
     pub thread_id: i64,
     pub account_id: i64,
     pub from: Address,
@@ -1073,6 +1087,9 @@ pub struct Settings {
     /// Distilled style profile learned from the user's sent mail (plain text).
     #[serde(default)]
     pub voice_profile: String,
+    /// User's optional copy-editing preferences for explicitly requested proofreading.
+    #[serde(default)]
+    pub proofread_instructions: String,
     /// When the voice profile was last learned (ms epoch; 0 = never).
     #[serde(default)]
     pub voice_learned_at: i64,
@@ -1327,7 +1344,7 @@ fn default_embedding_model() -> String {
     crate::embed::DEFAULT_MODEL.into()
 }
 fn default_language() -> String {
-    "system".into()
+    "ru".into()
 }
 fn default_calendar_week_start() -> String {
     "monday".into()
@@ -1381,7 +1398,7 @@ impl Default for Settings {
             theme: "system".into(),
             accent_color: default_accent_color(),
             font_family: String::new(),
-            language: "system".into(),
+            language: default_language(),
             calendar_week_start: default_calendar_week_start(),
             inbox_ui: default_inbox_ui(),
             show_sender_photos: true,
@@ -1407,6 +1424,7 @@ impl Default for Settings {
             ai_quick_replies: true,
             voice_drafting: false,
             voice_profile: String::new(),
+            proofread_instructions: String::new(),
             voice_learned_at: 0,
             meeting_notify_lead_minutes: 10,
             notifications_enabled: true,

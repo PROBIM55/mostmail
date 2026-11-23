@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 
 const STORAGE_KEY = "comail:fpsMeter";
 
@@ -13,6 +14,7 @@ const STORAGE_KEY = "comail:fpsMeter";
  * triggers a React re-render while running.
  */
 export function FpsMeter() {
+  const { t } = useTranslation();
   const [on, setOn] = useState(() => {
     try {
       return localStorage.getItem(STORAGE_KEY) === "1";
@@ -59,7 +61,7 @@ export function FpsMeter() {
         const fps = Math.round((frames * 1000) / dt);
         if (fps < min) {
           min = fps;
-          if (minRef.current) minRef.current.textContent = `min ${min}`;
+          if (minRef.current) minRef.current.textContent = t("common:minimum", { value: min });
         }
         if (fps !== lastShown && valueRef.current) {
           valueRef.current.textContent = String(fps);
@@ -74,7 +76,7 @@ export function FpsMeter() {
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [on]);
+  }, [on, t]);
 
   if (!on) return null;
   return (
@@ -108,7 +110,7 @@ export function FpsMeter() {
         -
       </span>
       <span style={{ opacity: 0.6, fontSize: 10 }}>FPS</span>
-      <span ref={minRef} style={{ opacity: 0.45, fontSize: 10 }}>min -</span>
+      <span ref={minRef} style={{ opacity: 0.45, fontSize: 10 }}>{t("common:minimum", { value: "—" })}</span>
     </div>
   );
 }

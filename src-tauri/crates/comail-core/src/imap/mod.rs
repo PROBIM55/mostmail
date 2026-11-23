@@ -20,6 +20,7 @@ pub type ReconcileStamp = ((Option<i64>, Option<i64>, u32), std::time::Instant);
 
 pub struct Session {
     inner: async_imap::Session<ImapStream>,
+    local_bridge: bool,
     caps: Option<crate::provider::ServerCaps>,
     pub reconcile_stamps: std::collections::HashMap<String, ReconcileStamp>,
 }
@@ -263,6 +264,31 @@ pub fn tls_connector() -> TlsConnector {
     TlsConnector::from(CONFIG.clone())
 }
 
+/// A private CA is trusted only for the fixed loopback bridge endpoint.
+/// Internet IMAP servers always retain the upstream public-root verifier.
+pub fn bridge_ca() -> Result<Vec<u8>> {
+    let root = std::env::var_os("LOCALAPPDATA")
+        .ok_or_else(|| CoreError::Tls("LOCALAPPDATA is unavailable".into()))?;
+    std::fs::read(std::path::PathBuf::from(root).join("MostMail/bridge/ca.der"))
+        .map_err(|_| CoreError::Tls("MostMail local CA is unavailable".into()))
+}
+
+fn connector_for(host: &str, port: u16) -> Result<TlsConnector> {
+    if host != "127.0.0.1" || port != 17993 {
+        return Ok(tls_connector());
+    }
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut roots = rustls::RootCertStore::empty();
+    roots
+        .add(rustls::pki_types::CertificateDer::from(bridge_ca()?))
+        .map_err(|e| CoreError::Tls(e.to_string()))?;
+    Ok(TlsConnector::from(Arc::new(
+        rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
+    )))
+}
+
 #[derive(Clone)]
 pub enum ImapCredentials {
     Password { user: String, password: String },
@@ -337,7 +363,7 @@ async fn connect_inner(host: &str, port: u16, creds: ImapCredentials) -> Result<
     let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
         .map_err(|e| CoreError::Tls(e.to_string()))?;
     tracing::debug!(%host, "imap connect: TCP up, starting TLS");
-    let tls = tls_connector()
+    let tls = connector_for(host, port)?
         .connect(server_name, tcp)
         .await
         .map_err(|e| CoreError::Tls(e.to_string()))?;
@@ -385,6 +411,7 @@ async fn connect_inner(host: &str, port: u16, creds: ImapCredentials) -> Result<
     tracing::debug!(%host, "imap connect: authenticated");
     Ok(Session {
         inner: session,
+        local_bridge: host == "127.0.0.1" && port == 17993,
         caps: None,
         reconcile_stamps: Default::default(),
     })
@@ -544,7 +571,19 @@ async fn fetch_headers_inner(
     behavior: &dyn crate::provider::MailboxBehavior,
     with_structure: bool,
 ) -> Result<Vec<FetchedHeader>> {
-    let query = header_fetch_query(behavior.identity_fetch_items(), with_structure);
+    // The bridge serves lightweight headers first; MIME is fetched on demand.
+    // Asking for BODYSTRUCTURE here would download every attachment at startup.
+    let mut query = header_fetch_query(
+        behavior.identity_fetch_items(),
+        with_structure && !session.local_bridge,
+    );
+    if session.local_bridge {
+        // The real RFC822 size requires MIME retrieval on Exchange. Do not
+        // request it while listing headers; requesting it later stays exact.
+        query = query
+            .replace("RFC822.SIZE ", "")
+            .replace("AUTO-SUBMITTED)", "AUTO-SUBMITTED X-MOST-HAS-ATTACHMENTS)");
+    }
     let mut out = Vec::new();
     {
         let mut stream = session
@@ -564,7 +603,12 @@ async fn fetch_headers_inner(
                 header_bytes: fetch.header().map(|h| h.to_vec()).unwrap_or_default(),
                 has_attachments: mime_plan
                     .as_ref()
-                    .is_some_and(MimePlan::has_file_attachments),
+                    .is_some_and(MimePlan::has_file_attachments)
+                    || fetch
+                        .header()
+                        .unwrap_or_default()
+                        .windows(b"X-Most-Has-Attachments: yes".len())
+                        .any(|part| part.eq_ignore_ascii_case(b"X-Most-Has-Attachments: yes")),
                 mime_plan,
             });
         }
@@ -1414,6 +1458,7 @@ pub async fn idle_wait<C>(
 
     let Session {
         inner,
+        local_bridge,
         caps,
         reconcile_stamps,
     } = session;
@@ -1453,6 +1498,7 @@ pub async fn idle_wait<C>(
     Ok((
         Session {
             inner: session,
+            local_bridge,
             caps,
             reconcile_stamps,
         },

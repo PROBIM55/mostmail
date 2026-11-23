@@ -390,6 +390,7 @@ pub(super) async fn call(core: &Core, name: &str, args: Value) -> ToolResult {
         }
         "get_thread" => {
             let thread_id = i64_arg(&args, "thread_id")?;
+            core.recover_conversation_headers(thread_id).await?;
             let (thread, messages) = core
                 .db
                 .read(move |conn| {
@@ -743,6 +744,9 @@ fn message_json(m: &MessageDetail) -> Value {
     let body: String = body.chars().take(BODY_LIMIT).collect();
     json!({
         "message_id": m.id,
+        "internet_message_id": m.internet_message_id,
+        "reply_parent_mid": m.reply_parent_mid,
+        "draft_parent_id": m.draft_parent_id,
         "thread_id": m.thread_id,
         "from": addr_str(&m.from),
         "to": m.to.iter().map(addr_str).collect::<Vec<_>>(),
@@ -773,8 +777,9 @@ fn reply_draft(
     own: &[String],
 ) -> SaveDraftArgs {
     let is_own = |a: &Address| own.contains(&a.email.to_lowercase());
-    // Replying to something the user sent goes back to its recipients.
-    let to: Vec<Address> = if original.is_outgoing || is_own(&original.from) {
+    // The outgoing bit belongs to this message's account. Another configured
+    // account can be its correspondent, and must remain the reply destination.
+    let to: Vec<Address> = if original.is_outgoing {
         original.to.clone()
     } else {
         vec![original.from.clone()]
@@ -902,6 +907,9 @@ mod tests {
         };
         let original = MessageDetail {
             id: 7,
+            internet_message_id: None,
+            reply_parent_mid: None,
+            draft_parent_id: None,
             thread_id: 3,
             account_id: 1,
             from: addr("alice@example.com"),
@@ -935,5 +943,16 @@ mod tests {
         );
         assert_eq!(d.mode, "reply_all");
         assert!(d.body_text.contains("> See you\n> then"));
+
+        // Mail received from another mailbox owned by the same person is still
+        // incoming here; replying must reach that sender, not this inbox.
+        let between_own = reply_draft(
+            &original,
+            "Received",
+            false,
+            &["me@example.com".into(), "alice@example.com".into()],
+        );
+        assert_eq!(between_own.account_id, original.account_id);
+        assert_eq!(between_own.to, vec![addr("alice@example.com")]);
     }
 }
