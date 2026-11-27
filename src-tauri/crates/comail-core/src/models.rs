@@ -184,6 +184,8 @@ pub struct MessageDetail {
     pub body_state: String,
     pub text_body: Option<String>,
     pub html_body: Option<String>,
+    /// An original HTML body is available on demand in the reader.
+    pub html_deferred: bool,
     /// Local-only note appended by an AI automation. It is displayed after the
     /// immutable received body and is never written back to the IMAP message.
     pub automation_note: Option<String>,

@@ -5,7 +5,7 @@ import i18n from "../../i18n";
 import { call } from "../../ipc/commands";
 import { errorMessage } from "../../ipc/errors";
 import { MOCK_MODE } from "../../ipc/mock";
-import { useSettings } from "../../queries/hooks";
+import { useReaderBody, useSettings } from "../../queries/hooks";
 import { useUi } from "../../stores/ui";
 import type { Address, AttachmentMeta, MessageDetail } from "../../ipc/types";
 import { addressName, formatSize, longTime, relativeTime } from "../../lib/format";
@@ -23,6 +23,7 @@ import { AttachmentThumb } from "./viewer/AttachmentThumb";
 import { Icon } from "../ui/Icon";
 import { Button, IconButton } from "../ui/Button";
 import { Avatar } from "../inbox/Avatar";
+import { useNearViewport } from "./useNearViewport";
 
 /** Clean, vertically-centered three-dot glyph for the "show trimmed content"
  *  toggle (the raw "⋯" character renders as a cramped, off-center box). */
@@ -470,13 +471,30 @@ function PaperclipIcon({ className = "" }: { className?: string }) {
 }
 
 function MessageBody({ message }: { message: MessageDetail }) {
+  const missing = message.bodyState === "none" || message.bodyState === "fetching";
+  const needsBody = missing || Boolean(message.htmlDeferred);
+  const { ref, near } = useNearViewport(needsBody);
+  const { data, isError } = useReaderBody(message, needsBody && near);
+  const resolved = needsBody && data?.bodyState === "cached" ? data : undefined;
+  const body = resolved ?? message;
+  return (
+    <div ref={ref}>
+      <RenderedMessageBody
+        message={body}
+        waiting={needsBody && !resolved && !isError && !message.textBody}
+      />
+    </div>
+  );
+}
+
+function RenderedMessageBody({ message, waiting }: { message: MessageDetail; waiting: boolean }) {
   const { t } = useTranslation();
   const [showQuoted, setShowQuoted] = useState(false);
   const [visible, quoted] = useMemo(
     () => splitQuotedTail(message.textBody ?? message.snippet),
     [message.textBody, message.snippet],
   );
-  if (message.bodyState === "fetching" || (message.bodyState === "none" && !message.textBody)) {
+  if (waiting) {
     return <BodySkeleton snippet={message.snippet} />;
   }
   if (message.htmlBody) {

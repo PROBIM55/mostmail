@@ -925,6 +925,7 @@ mod tests {
             body_state: "full".into(),
             text_body: Some("See you\nthen".into()),
             html_body: None,
+            html_deferred: false,
             automation_note: None,
             attachments: Vec::new(),
             list_unsubscribe: None,

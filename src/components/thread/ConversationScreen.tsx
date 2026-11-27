@@ -4,7 +4,7 @@ import { calendarPrefill } from "../../lib/calendarSuggestion";
 import { call } from "../../ipc/commands";
 import { errorMessage } from "../../ipc/errors";
 import { deleteDrafts, performThreadAction } from "../../queries/actions";
-import { useAccounts, useSettings, useThread } from "../../queries/hooks";
+import { prefetchThread, useAccounts, useSettings, useThread } from "../../queries/hooks";
 import { MailboxBadge } from "../common/MailboxBadge";
 import { useUi } from "../../stores/ui";
 
@@ -189,13 +189,17 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
     const recent = [...messages].reverse().filter(m => !m.isDraft);
     return recent.find(m => !m.isOutgoing) ?? recent[0];
   }, [messages]);
-  useLayoutEffect(() => {
-    const ui = useUi.getState();
-    if (!latestReplyTarget || !accounts?.length || composer || ui.composer || minimized?.saving ||
-      ui.openThreadId !== threadId || ui.calendarScreen) return;
-    const parent = messages.find(m => m.id === minimized?.replyTo?.id) ?? latestReplyTarget;
-    openComposer({mode:minimized?.mode === "reply_all" ? "reply_all" : "reply",
-      replyTo:parent, accountId:parent.accountId, passive:true});
+  useEffect(() => {
+    if (!latestReplyTarget || !accounts?.length || composer || minimized?.saving) return;
+    // Paint the conversation before initializing the passive reply editor.
+    const timer = setTimeout(() => {
+      const ui = useUi.getState();
+      if (ui.composer || ui.openThreadId !== threadId || ui.calendarScreen) return;
+      const parent = messages.find(m => m.id === minimized?.replyTo?.id) ?? latestReplyTarget;
+      openComposer({mode:minimized?.mode === "reply_all" ? "reply_all" : "reply",
+        replyTo:parent, accountId:parent.accountId, passive:true});
+    }, 120);
+    return () => clearTimeout(timer);
   }, [accounts, composer, latestReplyTarget, messages, minimized, openComposer, threadId]);
 
   // Auto mark read shortly after opening.
@@ -214,6 +218,12 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
   }, [unreadCount, lastMessageAt, threadId]);
 
   const position = visibleThreadIds.indexOf(threadId);
+  const neighbourId = position >= 0 ? visibleThreadIds[position + 1] ?? visibleThreadIds[position - 1] : undefined;
+  useEffect(() => {
+    if (!data || neighbourId == null) return;
+    const timer = setTimeout(() => prefetchThread(neighbourId), 300);
+    return () => clearTimeout(timer);
+  }, [data?.thread.id, neighbourId]);
 
   if (isLoading) {
     return <div className="flex flex-1 items-center justify-center text-[13px] text-ink-faint">{t("common:loading")}</div>;

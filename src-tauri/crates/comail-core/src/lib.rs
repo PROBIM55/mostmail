@@ -279,6 +279,17 @@ impl Core {
         let settings = core.db.read(|conn| repo::settings::get(conn)).await?;
         apply_oauth_settings(&settings);
 
+        {
+            let core = core.clone();
+            tokio::spawn(async move {
+                match queue::repair_sent_attachments(&core).await {
+                    Ok(count) if count > 0 => tracing::info!(count, "restored sent attachments"),
+                    Err(error) => tracing::warn!(%error, "could not restore sent attachments"),
+                    _ => {}
+                }
+            });
+        }
+
         // Recover any actions orphaned mid-flight by a previous crash/kill, so a
         // send that was executing when the app died retries instead of sticking
         // on "Sending…" forever.
@@ -959,6 +970,14 @@ impl Core {
     }
 
     pub async fn get_thread(&self, thread_id: i64) -> Result<ThreadDetail> {
+        self.load_thread(thread_id, false).await
+    }
+
+    pub async fn get_reader_thread(&self, thread_id: i64) -> Result<ThreadDetail> {
+        self.load_thread(thread_id, true).await
+    }
+
+    async fn load_thread(&self, thread_id: i64, reader: bool) -> Result<ThreadDetail> {
         let t0 = std::time::Instant::now();
         self.recover_conversation_headers(thread_id).await?;
         let mut detail = self
@@ -966,10 +985,18 @@ impl Core {
             .read(move |conn| {
                 let thread = repo::threads::get_summary(conn, thread_id)?
                     .ok_or_else(|| CoreError::NotFound(format!("thread {thread_id}")))?;
-                let messages = repo::messages::list_for_thread(conn, thread_id)?;
+                let messages = if reader {
+                    repo::messages::list_for_reader(conn, thread_id)?
+                } else {
+                    repo::messages::list_for_thread(conn, thread_id)?
+                };
                 Ok(ThreadDetail { thread, messages })
             })
             .await?;
+        if reader {
+            // A list hover must not start network work for unopened messages.
+            return Ok(detail);
+        }
         let t_db = t0.elapsed();
         // Resolve embedded cid: images to data: URIs so they render in the
         // sandboxed iframe (which can't fetch cid: URLs). Batched: one DB
@@ -1049,6 +1076,14 @@ impl Core {
     }
 
     pub async fn get_body(&self, message_id: i64) -> Result<MessageDetail> {
+        self.load_body(message_id, false).await
+    }
+
+    pub async fn get_reader_body(&self, message_id: i64) -> Result<MessageDetail> {
+        self.load_body(message_id, true).await
+    }
+
+    async fn load_body(&self, message_id: i64, reader: bool) -> Result<MessageDetail> {
         let mut detail = self
             .db
             .read(move |conn| repo::messages::detail(conn, message_id))
@@ -1057,7 +1092,13 @@ impl Core {
             self.request_body(detail.account_id, message_id).await;
         }
         if let Some(html) = detail.html_body.take() {
-            detail.html_body = Some(self.inline_cid_images(message_id, html).await);
+            detail.html_body = if reader {
+                self.inline_cid_images_batch(detail.thread_id, vec![(message_id, html)])
+                    .await
+                    .remove(&message_id)
+            } else {
+                Some(self.inline_cid_images(message_id, html).await)
+            };
         }
         Ok(detail)
     }

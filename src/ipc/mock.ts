@@ -2939,7 +2939,12 @@ export async function mockInvoke(
       if (!t) throw new Error(`Thread ${a.threadId} not found`);
       return delay<ThreadDetail>({
         thread: summarize(t),
-        messages: t.messages.map(toDetail),
+        messages: t.messages.map((message) => {
+          const detail = toDetail(message);
+          return a.reader && !detail.isDraft && detail.htmlBody
+            ? { ...detail, htmlBody: null, htmlDeferred: true }
+            : detail;
+        }),
       });
     }
 

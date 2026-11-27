@@ -8,22 +8,58 @@ export const IS_MAC =
 /** Display string for the platform primary modifier. */
 export const MOD_LABEL = IS_MAC ? "⌘" : "Ctrl";
 
+const DATE_FORMATS = {
+  clock: { hour: "2-digit", minute: "2-digit", hour12: false },
+  shortTime: { hour: "2-digit", minute: "2-digit" },
+  weekday: { weekday: "short" },
+  dayMonth: { month: "short", day: "numeric" },
+  dayMonthYear: { month: "short", day: "numeric", year: "2-digit" },
+  month: { month: "long" },
+  monthYear: { month: "long", year: "numeric" },
+  longDate: { weekday: "long", day: "numeric", month: "short" },
+  longTime: { weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" },
+  friendly: { weekday: "long", month: "long", day: "numeric" },
+} satisfies Record<string, Intl.DateTimeFormatOptions>;
+
+type DateFormat = keyof typeof DATE_FORMATS;
+let formatterLanguage: string | undefined;
+const formatters = new Map<DateFormat, Intl.DateTimeFormat>();
+
+function formatDate(date: Date | number, format: DateFormat): string {
+  const value = typeof date === "number" ? new Date(date) : date;
+  if (Number.isNaN(value.valueOf())) return value.toString();
+  if (formatterLanguage !== i18n.language) {
+    formatterLanguage = i18n.language;
+    formatters.clear();
+  }
+  let formatter = formatters.get(format);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(formatterLanguage, DATE_FORMATS[format]);
+    formatters.set(format, formatter);
+  }
+  return formatter.format(value);
+}
+
+export function shortTime(ms: number): string {
+  return formatDate(ms, "shortTime");
+}
+
 /** Relative time for list rows: "09:42", "Tue", "Jun 30", "Jan 2 '25". */
 export function relativeTime(ms: number, now = Date.now()): string {
   const d = new Date(ms);
   const nowD = new Date(now);
   const startOfToday = new Date(nowD.getFullYear(), nowD.getMonth(), nowD.getDate()).getTime();
   if (ms >= startOfToday) {
-    return d.toLocaleTimeString(i18n.language, { hour: "2-digit", minute: "2-digit", hour12: false });
+    return formatDate(d, "clock");
   }
   const days = Math.floor((startOfToday - ms) / 86_400_000) + 1;
   if (days <= 6) {
-    return d.toLocaleDateString(i18n.language, { weekday: "short" });
+    return formatDate(d, "weekday");
   }
   if (d.getFullYear() === nowD.getFullYear()) {
-    return d.toLocaleDateString(i18n.language, { month: "short", day: "numeric" });
+    return formatDate(d, "dayMonth");
   }
-  return d.toLocaleDateString(i18n.language, { month: "short", day: "numeric", year: "2-digit" });
+  return formatDate(d, "dayMonthYear");
 }
 
 /** Date-header bucket for a thread-list row: a stable `key` (so consecutive
@@ -41,40 +77,21 @@ export function dateGroup(ms: number, now = Date.now()): { key: string; label: s
     return { key: "thisMonth", label: i18n.t("common:dateGroup.thisMonth") };
   }
   const key = `${d.getFullYear()}-${d.getMonth()}`;
-  const opts: Intl.DateTimeFormatOptions =
-    d.getFullYear() === nowD.getFullYear()
-      ? { month: "long" }
-      : { month: "long", year: "numeric" };
-  return { key, label: d.toLocaleDateString(i18n.language, opts) };
+  return { key, label: formatDate(d, d.getFullYear() === nowD.getFullYear() ? "month" : "monthYear") };
 }
 
 /** Full calendar day for a date heading, e.g. "Tuesday, 8 Jan". */
 export function longDate(ms: number): string {
-  return new Date(ms).toLocaleDateString(i18n.language, {
-    weekday: "long",
-    day: "numeric",
-    month: "short",
-  });
+  return formatDate(ms, "longDate");
 }
 
 /** Long-form timestamp for message headers. */
 export function longTime(ms: number): string {
-  return new Date(ms).toLocaleString(i18n.language, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+  return formatDate(ms, "longTime");
 }
 
 export function friendlyDate(ms: number): string {
-  return new Date(ms).toLocaleDateString(i18n.language, {
-    weekday: "long",
-    month: "long",
-    day: "numeric",
-  });
+  return formatDate(ms, "friendly");
 }
 
 export function addressName(a: Address): string {

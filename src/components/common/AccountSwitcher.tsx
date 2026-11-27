@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { displayShortcut } from "../../keyboard/registry";
 import { accountLabel, IS_MAC } from "../../lib/format";
-import { useAccounts } from "../../queries/hooks";
+import { prefetchAccountThreads, useAccounts } from "../../queries/hooks";
 import { useUi } from "../../stores/ui";
 import { Icon } from "../ui/Icon";
 import { Popover } from "../ui/Menu";
@@ -122,6 +122,7 @@ export function AccountSwitcher({ onSelected }: { onSelected?: () => void }) {
                 hint={displayShortcut(IS_MAC ? "ctrl+0" : "alt+0")}
                 selected={accountFilter == null}
                 onClick={() => choose(null)}
+                onIntent={() => prefetchAccountThreads(null)}
               />
               {(accounts ?? []).map((a, i) => (
                 <AccountItem
@@ -132,6 +133,7 @@ export function AccountSwitcher({ onSelected }: { onSelected?: () => void }) {
                   sub={a.syncState !== "idle" ? t(`common:syncState.${a.syncState}`) : undefined}
                   selected={accountFilter === a.id}
                   onClick={() => choose(a.id)}
+                  onIntent={() => prefetchAccountThreads(a.id)}
                 />
               ))}
               <div role="separator" className="my-1 border-t border-hairline" />
@@ -163,6 +165,7 @@ function AccountItem({
   hint,
   selected,
   onClick,
+  onIntent,
 }: {
   label: string;
   /** secondary line (e.g. the email when the label is a display name) */
@@ -173,6 +176,7 @@ function AccountItem({
   hint?: string;
   selected: boolean;
   onClick: () => void;
+  onIntent: () => void;
 }) {
   return (
     <button
@@ -182,6 +186,8 @@ function AccountItem({
       tabIndex={-1}
       className={`flex w-full items-center gap-2.5 rounded-control px-2.5 py-1.5 text-left text-base ${NAV_FOCUS} ${selected ? "bg-bg2" : "hover:bg-bg2"}`}
       onClick={onClick}
+      onPointerEnter={onIntent}
+      onFocus={onIntent}
     >
       <span className="flex min-w-0 flex-1 flex-col">
         <span className={`truncate ${selected ? "font-medium text-ink" : "text-ink"}`}>{label}</span>

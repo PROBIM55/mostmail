@@ -88,7 +88,6 @@ export default function App() {
   const searchOpen = useUi((s) => s.searchOpen);
   const composer = useUi((s) => s.composer);
   const calendarScreen = useUi((s) => s.calendarScreen);
-  const inboxEmpty = useInboxEmpty();
 
   // The guided setup runs from first sight of an empty account list until
   // its last step hands off, so it outlives the moment the first account is
@@ -137,7 +136,7 @@ export default function App() {
   return (
     <div className="relative isolate flex h-full flex-col bg-bg0 text-ink">
       <ThreadOrderSync />
-      {screen === "inbox" && inboxEmpty && <AppBackdrop />}
+      {screen === "inbox" && <InboxBackdrop />}
       {screen !== "onboarding" && <TopBar />}
 
       {accountsLoading && !PREVIEW_ONBOARDING ? (
@@ -197,7 +196,7 @@ export default function App() {
  * `empty` computation in InboxScreen; the query is shared via react-query so
  * this costs no extra fetch.
  */
-function useInboxEmpty(): boolean {
+function InboxBackdrop() {
   const view = useUi((s) => s.view);
   const splitId = useUi((s) => s.splitId);
   const labelFilter = useUi((s) => s.labelFilter);
@@ -210,7 +209,7 @@ function useInboxEmpty(): boolean {
     labelFilter,
     folderFilter,
   );
-  return !query.isLoading && flattenThreads(query.data).length === 0;
+  return !query.isLoading && !query.data?.pages.some((page) => page.threads.length) ? <AppBackdrop /> : null;
 }
 
 /**

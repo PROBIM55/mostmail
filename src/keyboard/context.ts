@@ -21,6 +21,7 @@ import {
   undoLastAction,
 } from "../queries/actions";
 import { queryClient } from "../queries/client";
+import { fetchThread } from "../queries/hooks";
 import type { ThreadDetail } from "../ipc/types";
 import { SPLIT_IMPORTANT, SPLIT_OTHER, useUi } from "../stores/ui";
 
@@ -404,7 +405,7 @@ export function buildCommandContext(targetsOverride?: number[]): CommandCtx {
       // replying from anywhere works.
       const detail = await queryClient.fetchQuery<ThreadDetail>({
         queryKey: ["thread", threadId],
-        queryFn: () => call("get_thread", { threadId }),
+        queryFn: () => fetchThread(threadId),
         staleTime: 15_000,
       });
       const msgs = detail?.messages.filter((m) => !m.isDraft) ?? [];

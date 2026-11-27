@@ -9,7 +9,7 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { call } from "../ipc/commands";
 import { errorMessage } from "../ipc/errors";
 import { onEvent } from "../ipc/events";
-import type { AskCitation, AttachmentPreview, ThreadPage, ThreadSummary, View } from "../ipc/types";
+import type { AskCitation, AttachmentPreview, MessageDetail, ThreadPage, ThreadSummary, View } from "../ipc/types";
 import type { BundleTab } from "../lib/listItems";
 import { HIDDEN_LOCAL_CALENDAR, useUi } from "../stores/ui";
 import { queryClient } from "./client";
@@ -32,9 +32,19 @@ export function useThreads(
   labelId: number | null = null,
   folderId: number | null = null,
 ) {
-  return useInfiniteQuery({
+  return useInfiniteQuery(threadListOptions(view, splitId, accountId, labelId, folderId));
+}
+
+function threadListOptions(
+  view: View,
+  splitId: number | null,
+  accountId: number | null,
+  labelId: number | null,
+  folderId: number | null,
+) {
+  return {
     queryKey: threadsKey(view, splitId, accountId, labelId, folderId),
-    queryFn: ({ pageParam }) =>
+    queryFn: ({ pageParam }: { pageParam: number | null }) =>
       call("list_threads", {
         view,
         splitId: view === "inbox" ? splitId : null,
@@ -46,7 +56,15 @@ export function useThreads(
       }),
     initialPageParam: null as number | null,
     getNextPageParam: (last: ThreadPage) => last.nextCursor,
-  });
+  };
+}
+
+/** Prepare the selected mailbox's own page while the pointer or keyboard is on it. */
+export function prefetchAccountThreads(accountId: number | null) {
+  const { accountFilter, view, splitId, labelFilter, searchOpen } = useUi.getState();
+  if (accountId === accountFilter || searchOpen) return;
+  const options = threadListOptions(view, view === "inbox" ? splitId : null, accountId, labelFilter, null);
+  if (!queryClient.getQueryData(options.queryKey)) void queryClient.prefetchInfiniteQuery(options);
 }
 
 /** First few threads of each tab, for the comfortable list's bundle rows.
@@ -92,12 +110,13 @@ export function flattenThreads(data: { pages: ThreadPage[] } | undefined): Threa
   return data?.pages.flatMap((p) => p.threads) ?? [];
 }
 
-const THREAD_STALE_MS = 10_000;
+const THREAD_STALE_MS = 60_000;
 
-function fetchThread(threadId: number) {
-  if (!import.meta.env.DEV) return call("get_thread", { threadId });
+export function fetchThread(threadId: number) {
+  const args = { threadId, reader: true };
+  if (!import.meta.env.DEV) return call("get_thread", args);
   const t0 = performance.now();
-  return call("get_thread", { threadId }).then((data) => {
+  return call("get_thread", args).then((data) => {
     performance.measure(`thread-data:${threadId}`, { start: t0, end: performance.now() });
     return data;
   });
@@ -109,6 +128,16 @@ export function useThread(threadId: number | null) {
     queryFn: () => fetchThread(threadId!),
     enabled: threadId != null,
     staleTime: THREAD_STALE_MS,
+  });
+}
+
+export function useReaderBody(message: MessageDetail | null, enabled: boolean) {
+  return useQuery({
+    queryKey: ["message-body", message?.threadId, message?.id],
+    queryFn: () => call("get_body", { messageId: message!.id, reader: true }),
+    enabled: message != null && enabled,
+    staleTime: THREAD_STALE_MS,
+    gcTime: 2 * THREAD_STALE_MS,
   });
 }
 

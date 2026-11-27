@@ -30,7 +30,7 @@ import { playSound } from "../../lib/sound";
 import { RichBody, type RichBodyHandle } from "./RichBody";
 import { deleteDrafts, performThreadAction } from "../../queries/actions";
 import { queryClient } from "../../queries/client";
-import { useAccounts, useSettings, useSnippets } from "../../queries/hooks";
+import { useAccounts, useReaderBody, useSettings, useSnippets } from "../../queries/hooks";
 import { useUi, type ComposerState } from "../../stores/ui";
 import { TimePopover } from "../common/TimePopover";
 import { AvailabilityPicker } from "../calendar/AvailabilityPicker";
@@ -188,6 +188,14 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
     [accounts, state.replyTo?.accountId, state.accountId],
   );
   const init = useMemo(() => initialFields(state, selfEmails), [state, selfEmails]);
+  const needsOriginal = state.replyTo?.bodyState === "none" || state.replyTo?.bodyState === "fetching";
+  const { data: fetchedOriginal } = useReaderBody(needsOriginal ? state.replyTo ?? null : null, !state.passive);
+  const hydratedOriginal = fetchedOriginal?.bodyState === "cached" ? fetchedOriginal : undefined;
+  const original = hydratedOriginal ?? state.replyTo;
+  const originalQuote = useMemo(
+    () => hydratedOriginal ? quoteFor({ ...state, replyTo: hydratedOriginal }) : init.quote,
+    [hydratedOriginal, init.quote, state],
+  );
 
   const fixedAccount = state.mode !== "new" ? state.replyTo?.accountId ?? state.accountId : undefined;
   const [selectedAccountId, setAccountId] = useState<number>(
@@ -234,15 +242,24 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
   const forwardPendingRef = useRef(0);
   /** the original's extracted files, kept so the toggle can re-add them */
   const forwardFilesRef = useRef<DraftAttachment[]>([]);
+  const requestedForwardFiles = useRef(new Set<number>());
   const [includeForwardFiles, setIncludeForwardFiles] = useState(true);
   const includeForwardFilesRef = useRef(true);
-  const forwardFileCount = (state.replyTo?.attachments ?? []).filter((a) => !a.isInline).length;
+  const forwardFileCount = (original?.attachments ?? []).filter((a) => !a.isInline).length;
   const offerForwardFiles =
     state.mode === "forward" && !state.initial && !state.draftId && forwardFileCount > 0;
 
   // Quoted original: collapsed behind "⋯", appended back on save/send.
   const [quoteOpen, setQuoteOpen] = useState(false);
   const [quoteRemoved, setQuoteRemoved] = useState(state.initial?.quoteRemoved ?? false);
+  const originalPending = needsOriginal && !hydratedOriginal;
+  const waitForOriginal = originalPending && (state.mode === "forward" || !quoteRemoved);
+  const draftQuote = originalPending ? "" : originalQuote;
+  const forwardFilesPreparing = includeForwardFiles && (
+    forwardPending > 0 ||
+    (offerForwardFiles && original?.attachments.some((attachment) => !attachment.isInline && !requestedForwardFiles.current.has(attachment.id)))
+  );
+  const forwardDraftPreparing = state.mode === "forward" && (originalPending || forwardFilesPreparing);
 
   // "Write with AI" inline bar
   const [aiOpen, setAiOpen] = useState(false);
@@ -324,12 +341,12 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
   const fieldsRef = useRef({
     accountId, senderEmail: selectedEmail, to, cc, bcc, subject, body: latestBody.current, draftId, attachments,
     mode: state.mode, parentId: state.replyTo?.id,
-    quote: init.quote, quoteRemoved,
+    quote: draftQuote, quoteRemoved,
   });
   fieldsRef.current = {
     accountId, senderEmail: selectedEmail, to, cc, bcc, subject, body: latestBody.current, draftId, attachments,
     mode: state.mode, parentId: state.replyTo?.id,
-    quote: init.quote, quoteRemoved,
+    quote: draftQuote, quoteRemoved,
   };
 
   useEffect(() => {
@@ -383,16 +400,16 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
   // picked file when the draft saves.
   useEffect(() => {
     if (state.mode !== "forward" || state.initial || state.draftId) return;
-    const files = (state.replyTo?.attachments ?? []).filter((a) => !a.isInline);
+    const files = (original?.attachments ?? []).filter((a) => !a.isInline && !requestedForwardFiles.current.has(a.id));
     if (files.length === 0) return;
-    let cancelled = false;
-    forwardPendingRef.current = files.length;
-    setForwardPending(files.length);
+    for (const file of files) requestedForwardFiles.current.add(file.id);
+    forwardPendingRef.current += files.length;
+    setForwardPending(forwardPendingRef.current);
     void Promise.all(
       files.map(async (a) => {
         try {
           const filePath = await call("get_attachment", { attachmentId: a.id });
-          if (cancelled) return;
+          if (!mounted.current) return;
           const file = { filePath, filename: a.filename ?? t("thread:attachment.fallbackName") };
           forwardFilesRef.current.push(file);
           if (!includeForwardFilesRef.current) return;
@@ -400,7 +417,7 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
             cur.some((x) => x.filePath === filePath) ? cur : [...cur, file],
           );
         } catch (e) {
-          if (!cancelled) {
+          if (mounted.current) {
             pushToast({
               kind: "error",
               message: t("compose:forwardAttachFailed", {
@@ -410,20 +427,14 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
             });
           }
         } finally {
-          if (!cancelled) {
+          if (mounted.current) {
             forwardPendingRef.current -= 1;
             setForwardPending(forwardPendingRef.current);
           }
         }
       }),
     );
-    return () => {
-      cancelled = true;
-      forwardPendingRef.current = 0;
-      forwardFilesRef.current = [];
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [state.mode, state.initial, state.draftId, original?.attachments, t, pushToast]);
 
   const markDirty = () => {
     if (!mounted.current) return;
@@ -436,6 +447,20 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
     dirtyRef.current = true;
     set({ composerDirty: true });
   };
+
+  const savedQuote = useRef(draftQuote);
+  useEffect(() => {
+    const previous = savedQuote.current;
+    savedQuote.current = draftQuote;
+    if (!hydratedOriginal || quoteRemoved || previous === draftQuote ||
+        (storedDraftId.current == null && !saving.current)) return;
+    // Autosave can run while the original is loading. Persist the hydrated
+    // quote in that draft without replacing anything the user has typed.
+    revision.current++;
+    lastEditAt.current = Date.now();
+    dirtyRef.current = true;
+    set({ composerDirty: true });
+  }, [draftQuote, hydratedOriginal, quoteRemoved, set]);
 
   const target = state.replyTo;
   const replyIdentity = String(target?.id) + "/" + state.mode;
@@ -509,11 +534,11 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
   // Serialize the draft after a pause, outside the typing path.
   useEffect(() => {
     const t = setInterval(() => {
-      if (sender && dirtyRef.current && !sending && !saving.current && Date.now() - lastEditAt.current >= 1250)
+      if (sender && dirtyRef.current && !sending && !forwardDraftPreparing && !saving.current && Date.now() - lastEditAt.current >= 1250)
         void saveDraft().catch(() => undefined);
     }, 1000);
     return () => clearInterval(t);
-  }, [saveDraft, sending, sender]);
+  }, [saveDraft, sending, sender, forwardDraftPreparing]);
 
   // Focus: recipients for new/forward, body for replies.
   useEffect(() => {
@@ -545,7 +570,11 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
         pushToast({ kind: "error", message: t("compose:addRecipient"), durationMs: 3000 });
         return;
       }
-      if (forwardPendingRef.current > 0 && includeForwardFilesRef.current) {
+      if (waitForOriginal) {
+        pushToast({ kind: "info", message: t("thread:loadingMessage"), durationMs: 3000 });
+        return;
+      }
+      if (forwardFilesPreparing || (forwardPendingRef.current > 0 && includeForwardFilesRef.current)) {
         pushToast({ kind: "info", message: t("compose:forwardAttaching"), durationMs: 3000 });
         return;
       }
@@ -564,7 +593,7 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
           mode: state.mode,
           draftId: id,
           accountId: f.accountId,
-          replyTo: state.replyTo,
+          replyTo: original,
           initial: {
             to: f.to,
             cc: f.cc,
@@ -640,7 +669,7 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
         setSending(false);
       }
     },
-    [saveDraft, sender, aiPending, generating, chatReply, proofPending, teamsPending, state.mode, state.replyTo, closeComposer, pushToast, t],
+    [saveDraft, sender, aiPending, generating, chatReply, proofPending, teamsPending, waitForOriginal, forwardFilesPreparing, original, state.mode, state.replyTo, closeComposer, pushToast, t],
   );
 
   // Merge picked/dropped paths into the attachment list, skipping dupes.
@@ -1049,6 +1078,10 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
   };
 
   const saveAndClose = async () => {
+    if (forwardDraftPreparing) {
+      pushToast({ kind: "info", message: t(originalPending ? "thread:loadingMessage" : "compose:forwardAttaching"), durationMs: 3000 });
+      return;
+    }
     if (sendingRef.current) return;
     sendingRef.current = true;
     setSending(true);
@@ -1078,7 +1111,7 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
     const interruptedStream = bodyBeforeStream.current;
     const f = { ...fieldsRef.current, body:interruptedStream ?? fieldsRef.current.body };
     const snapshot: ComposerState = {
-      mode:state.mode, accountId:f.accountId, replyTo:parent, draftId:storedDraftId.current ?? undefined,
+      mode:state.mode, accountId:f.accountId, replyTo:original ?? parent, draftId:storedDraftId.current ?? undefined,
       initial:{ to:f.to, cc:f.cc, bcc:f.bcc, subject:f.subject, bodyHtml:f.body, attachments:f.attachments, quoteRemoved:f.quoteRemoved },
     };
     const ui = useUi.getState();
@@ -1499,7 +1532,7 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
                   const rect=e.currentTarget.getBoundingClientRect();
                   setRepliesMenu(repliesMenu ? null : {x:rect.left,y:rect.bottom+3});
                 }}>{t("compose:dock.quick")} <Icon name="chevronDown" size={12}/></button>
-              {init.quote && !quoteRemoved && <button type="button" aria-expanded={quoteOpen} onClick={()=>setQuoteOpen(!quoteOpen)}>
+              {originalQuote && !quoteRemoved && <button type="button" aria-expanded={quoteOpen} onClick={()=>setQuoteOpen(!quoteOpen)}>
                 {t("compose:quotedLabel")} <Icon name="chevronDown" size={12}/></button>}
             </div>}
             expandShortcut={expandShortcut}
@@ -1547,7 +1580,7 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
               </div>
             )}
 
-          {(!chatReply || (toolsOpen && quoteOpen)) && init.quote && !quoteRemoved && (
+          {(!chatReply || (toolsOpen && quoteOpen)) && originalQuote && !quoteRemoved && (
             <div className="pb-3">
               {!quoteOpen ? (
                 <button
@@ -1579,7 +1612,7 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
                     </button>
                   </div>
                   <pre className="max-h-44 overflow-y-auto font-sans text-sm leading-relaxed whitespace-pre-wrap text-ink-faint">
-                    {stripQuoteMarkers(init.quote)}
+                    {stripQuoteMarkers(originalQuote)}
                   </pre>
                 </div>
               )}

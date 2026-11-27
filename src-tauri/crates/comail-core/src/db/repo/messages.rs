@@ -848,6 +848,7 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
         body_state: row.get("body_state")?,
         text_body,
         html_body: row.get("html_body")?,
+        html_deferred: row.get("html_deferred")?,
         automation_note: (!automation_note.trim().is_empty()).then_some(automation_note),
         attachments: Vec::new(),
         list_unsubscribe: row.get("list_unsubscribe")?,
@@ -866,17 +867,21 @@ fn detail_from_row(row: &rusqlite::Row) -> rusqlite::Result<MessageDetail> {
 /// `list_for_thread` expose the same columns `detail_from_row` reads.
 const SEND_STATE_COLS: &str = "
     (SELECT dm.in_reply_to_message_id FROM drafts_meta dm WHERE dm.message_id = m.id AND dm.mode IN ('reply','reply_all')) AS draft_parent_id,
-    (SELECT CASE WHEN pa.state = 'failed' OR pa.last_error IS NOT NULL
+    CASE WHEN m.is_draft != 0 THEN (SELECT CASE WHEN pa.state = 'failed' OR pa.last_error IS NOT NULL
                  THEN 'failed' ELSE 'queued' END
      FROM pending_actions pa
      WHERE pa.message_id = m.id AND pa.kind = 'send'
        AND pa.state IN ('pending', 'inflight', 'failed')
-     ORDER BY pa.id DESC LIMIT 1) AS send_state,
-    (SELECT pa.last_error
+     ORDER BY pa.id DESC LIMIT 1) END AS send_state,
+    CASE WHEN m.is_draft != 0 THEN (SELECT pa.last_error
      FROM pending_actions pa
      WHERE pa.message_id = m.id AND pa.kind = 'send'
        AND pa.state IN ('pending', 'inflight', 'failed')
-     ORDER BY pa.id DESC LIMIT 1) AS send_error";
+     ORDER BY pa.id DESC LIMIT 1) END AS send_error";
+
+const FULL_HTML: &str = "b.html_body, 0 AS html_deferred";
+const READER_HTML: &str = "CASE WHEN m.is_draft != 0 THEN b.html_body END AS html_body,
+     (m.is_draft = 0 AND COALESCE(b.html_body != '', 0)) AS html_deferred";
 
 fn attachment_meta_from_row(
     row: &rusqlite::Row,
@@ -899,7 +904,7 @@ fn attachment_meta_from_row(
 
 pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
     let sql = format!(
-        "SELECT m.*, b.text_body, b.html_body, {SEND_STATE_COLS}
+        "SELECT m.*, b.text_body, {FULL_HTML}, {SEND_STATE_COLS}
          FROM visible_messages m LEFT JOIN message_bodies b ON b.message_id = m.id
          WHERE m.id = ?1"
     );
@@ -920,8 +925,22 @@ pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
 }
 
 pub fn list_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageDetail>> {
+    thread_messages(conn, thread_id, FULL_HTML)
+}
+
+/// The conversation starts with text, headers and attachment metadata. A card
+/// retrieves its own HTML when it becomes visible in the original-mail view.
+pub fn list_for_reader(conn: &Connection, thread_id: i64) -> Result<Vec<MessageDetail>> {
+    thread_messages(conn, thread_id, READER_HTML)
+}
+
+fn thread_messages(
+    conn: &Connection,
+    thread_id: i64,
+    html_projection: &str,
+) -> Result<Vec<MessageDetail>> {
     let sql = format!(
-        "SELECT m.*, b.text_body, b.html_body, {SEND_STATE_COLS}
+        "SELECT m.*, b.text_body, {html_projection}, {SEND_STATE_COLS}
          FROM visible_messages m LEFT JOIN message_bodies b ON b.message_id = m.id
          WHERE m.thread_id = ?1
          ORDER BY m.date ASC"
@@ -1011,7 +1030,7 @@ pub fn list_sent_bodies(
 /// newest first, without attachments.
 pub fn recent_received(conn: &Connection, since: i64, limit: i64) -> Result<Vec<MessageDetail>> {
     let sql = format!(
-        "SELECT m.*, b.text_body, b.html_body, {SEND_STATE_COLS}
+        "SELECT m.*, b.text_body, {FULL_HTML}, {SEND_STATE_COLS}
          FROM visible_messages m LEFT JOIN message_bodies b ON b.message_id = m.id
          WHERE m.date >= ?1 AND m.is_outgoing = 0 AND m.is_draft = 0
          ORDER BY m.date DESC LIMIT ?2"
@@ -1139,6 +1158,26 @@ mod tests {
         let mut sorted = dates.clone();
         sorted.sort_unstable();
         assert_eq!(dates, sorted);
+
+        // Reading the chat first keeps its full plain-text quotes and the
+        // attachment metadata, then retrieves HTML for each opened card.
+        let reader = list_for_reader(&c, thread_id).unwrap();
+        assert_eq!(reader[0].text_body.as_deref(), Some("plain"));
+        assert!(reader[0].html_deferred);
+        assert!(reader[0].html_body.is_none());
+        assert_eq!(reader[0].attachments.len(), 2);
+        assert!(!reader[1].html_deferred);
+        assert!(!reader[2].html_deferred);
+        assert_eq!(
+            detail(&c, ids[0]).unwrap().html_body.as_deref(),
+            Some("<p>html</p>")
+        );
+
+        c.execute("UPDATE messages SET is_draft = 1 WHERE id = ?1", [ids[0]])
+            .unwrap();
+        let reader = list_for_reader(&c, thread_id).unwrap();
+        assert!(!reader[0].html_deferred);
+        assert_eq!(reader[0].html_body.as_deref(), Some("<p>html</p>"));
     }
 
     /// A thread whose rows predate the List-Unsubscribe header fetch offers no

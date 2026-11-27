@@ -115,6 +115,7 @@ export interface MessageDetail {
   bodyState: BodyState;
   textBody: string | null;
   htmlBody: string | null; // sanitized in Rust; safe to render in sandboxed iframe
+  htmlDeferred?: boolean;
   /** Local-only note appended by an AI automation. */
   automationNote: string | null;
   attachments: AttachmentMeta[];
@@ -1095,8 +1096,8 @@ export interface Commands {
     cursor?: number | null;
     limit?: number;
   }): Promise<ThreadPage>;
-  get_thread(args: { threadId: number }): Promise<ThreadDetail>;
-  get_body(args: { messageId: number }): Promise<MessageDetail>;
+  get_thread(args: { threadId: number; reader?: boolean }): Promise<ThreadDetail>;
+  get_body(args: { messageId: number; reader?: boolean }): Promise<MessageDetail>;
   /** Newest message of the thread that can be unsubscribed from, or null when
    *  the thread really offers none. Recovers the header from the cached raw
    *  message for mail synced before it was fetched. */

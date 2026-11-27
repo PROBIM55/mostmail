@@ -1156,8 +1156,9 @@ async fn send_action(
     let att_rows: Vec<(String, String)> = ctx
         .db
         .read(move |conn| {
-            let mut stmt = conn
-                .prepare("SELECT file_path, filename FROM draft_attachments WHERE draft_id = ?1")?;
+            let mut stmt = conn.prepare(
+                "SELECT file_path, filename FROM draft_attachments WHERE draft_id = ?1 ORDER BY id",
+            )?;
             let rows = stmt
                 .query_map(rusqlite::params![draft_id], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
@@ -1173,22 +1174,19 @@ async fn send_action(
         .await
         .ok();
     let mut attachments = Vec::new();
+    let mut sent_files = Vec::new();
     for (path, filename) in att_rows {
-        let canon = tokio::fs::canonicalize(&path)
-            .await
-            .map_err(|e| CoreError::Other(format!("attachment {filename}: {e}")))?;
-        let within = staging_root
-            .as_ref()
-            .is_some_and(|root| canon.starts_with(root));
-        if !within {
-            return Err(CoreError::Other(format!(
-                "attachment {filename}: refusing to read file outside the staging area"
-            )));
-        }
+        let canon = checked_staged_file(staging_root.as_deref(), &path, &filename).await?;
         let bytes = tokio::fs::read(&canon)
             .await
             .map_err(|e| CoreError::Other(format!("attachment {filename}: {e}")))?;
         let mime_type = mime_guess_from_name(&filename);
+        sent_files.push(LocalSentFile {
+            path: canon.to_string_lossy().into_owned(),
+            filename: filename.clone(),
+            mime_type: mime_type.clone(),
+            size: bytes.len() as i64,
+        });
         attachments.push(crate::mime::OutgoingAttachment {
             filename,
             mime_type,
@@ -1324,15 +1322,42 @@ async fn send_action(
     let thread_id = ctx
         .db
         .write(move |conn| {
-            let tx = conn.transaction()?;
+            let mut tx = conn.transaction()?;
             let sent_at = now_ms();
-            tx.execute(
+            let promoted = tx.execute(
                 "UPDATE messages SET is_draft = 0, is_outgoing = 1, is_read = 1,
                         message_id = ?2, folder_id = COALESCE(?3, folder_id), uid = NULL, date = ?4,
-                        reply_parent_mid = ?5
-                 WHERE id = ?1",
-                rusqlite::params![draft_id, msg_id_bare, sent_folder_id, sent_at, in_reply_to],
+                        reply_parent_mid = ?5, has_attachments = ?7
+                 WHERE id = ?1 AND account_id = ?6 AND is_draft = 1",
+                rusqlite::params![
+                    draft_id,
+                    msg_id_bare,
+                    sent_folder_id,
+                    sent_at,
+                    in_reply_to,
+                    account_id,
+                    !sent_files.is_empty()
+                ],
             )?;
+            if promoted == 0 {
+                return Ok(None);
+            }
+            // Metadata from a remote draft belongs to its old UID and MIME.
+            // Remove it even if indexing fails, so local repair can recover
+            // the submitted files without another SMTP attempt.
+            tx.execute("DELETE FROM attachments WHERE message_id = ?1", [draft_id])?;
+            let indexing = (|| -> Result<()> {
+                let metadata = tx.savepoint()?;
+                publish_sent_files(&metadata, draft_id, &sent_files)?;
+                metadata.commit()?;
+                Ok(())
+            })();
+            if indexing.is_err() {
+                tracing::warn!(
+                    draft_id,
+                    "could not index sent attachments; will retry locally"
+                );
+            }
             for a in &sent_to {
                 repo::contacts::harvest(&tx, account_id, a, true, sent_at)?;
             }
@@ -1363,6 +1388,142 @@ async fn send_action(
         "smtp send: complete",
     );
     Ok(())
+}
+
+struct LocalSentFile {
+    path: String,
+    filename: String,
+    mime_type: String,
+    size: i64,
+}
+
+async fn checked_staged_file(
+    root: Option<&std::path::Path>,
+    path: &str,
+    filename: &str,
+) -> Result<std::path::PathBuf> {
+    let canon = tokio::fs::canonicalize(path)
+        .await
+        .map_err(|e| CoreError::Other(format!("attachment {filename}: {e}")))?;
+    if !root.is_some_and(|root| canon.starts_with(root)) {
+        return Err(CoreError::Other(format!(
+            "attachment {filename}: refusing to read file outside the staging area"
+        )));
+    }
+    Ok(canon)
+}
+
+fn publish_sent_files(
+    conn: &rusqlite::Connection,
+    message_id: i64,
+    files: &[LocalSentFile],
+) -> Result<()> {
+    let mut insert = conn.prepare_cached(
+        "INSERT INTO attachments (message_id,filename,mime_type,size,is_inline,file_path)
+         VALUES (?1,?2,?3,?4,0,?5)",
+    )?;
+    for file in files {
+        insert.execute(rusqlite::params![
+            message_id,
+            file.filename,
+            file.mime_type,
+            file.size,
+            file.path
+        ])?;
+    }
+    conn.execute(
+        "UPDATE messages SET has_attachments = ?2 WHERE id = ?1",
+        rusqlite::params![message_id, !files.is_empty()],
+    )?;
+    Ok(())
+}
+
+/// Older sends retained the uploaded files in staging but did not publish
+/// their metadata. Restore them without contacting the server or resending.
+pub(crate) async fn repair_sent_attachments(core: &crate::Core) -> Result<usize> {
+    let Ok(root) = tokio::fs::canonicalize(core.paths.draft_attachments_dir()).await else {
+        return Ok(0);
+    };
+    let staged = core
+        .db
+        .read(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT m.id,m.account_id,m.message_id,d.file_path,d.filename
+             FROM draft_attachments d JOIN visible_messages m ON m.id=d.draft_id
+             WHERE m.is_outgoing=1 AND m.is_draft=0 AND m.message_id IS NOT NULL
+               AND NOT EXISTS(SELECT 1 FROM attachments a WHERE a.message_id=m.id AND a.is_inline=0)
+             ORDER BY m.id,d.id",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .await?;
+    let mut recovered = std::collections::BTreeMap::<_, Vec<LocalSentFile>>::new();
+    for (id, account, message_id, path, filename) in staged {
+        let Ok(path) = checked_staged_file(Some(&root), &path, &filename).await else {
+            continue;
+        };
+        let Ok(metadata) = tokio::fs::metadata(&path).await else {
+            continue;
+        };
+        if metadata.is_file() {
+            recovered
+                .entry((id, account, message_id))
+                .or_default()
+                .push(LocalSentFile {
+                    path: path.to_string_lossy().into_owned(),
+                    mime_type: mime_guess_from_name(&filename),
+                    filename,
+                    size: metadata.len() as i64,
+                });
+        }
+    }
+    if recovered.is_empty() {
+        return Ok(0);
+    }
+
+    let (count, threads) = core.db.write(move |conn| {
+        use rusqlite::OptionalExtension;
+        let tx = conn.transaction()?;
+        let mut count = 0;
+        let mut threads = std::collections::BTreeSet::new();
+        for ((id, account, message_id), files) in recovered {
+            // An intervening sync may already have supplied the attachment
+            // index. It wins; never add a second set of file descriptors.
+            let current: Option<Option<i64>> = tx.query_row(
+                "SELECT thread_id FROM visible_messages m
+                 WHERE id=?1 AND account_id=?2 AND message_id=?3 AND is_outgoing=1 AND is_draft=0
+                   AND NOT EXISTS(SELECT 1 FROM attachments a WHERE a.message_id=m.id AND a.is_inline=0)",
+                rusqlite::params![id, account, message_id], |row| row.get(0),
+            ).optional()?;
+            if let Some(thread) = current {
+                publish_sent_files(&tx, id, &files)?;
+                count += files.len();
+                if let Some(thread_id) = thread {
+                    threads.insert(thread_id);
+                }
+            }
+        }
+        for thread in &threads {
+            repo::threads::recompute(&tx, *thread)?;
+        }
+        tx.commit()?;
+        Ok((count, threads.into_iter().collect::<Vec<_>>()))
+    }).await?;
+    if !threads.is_empty() {
+        core.bus.emit(CoreEvent::MailUpdated {
+            thread_ids: threads,
+        });
+    }
+    Ok(count)
 }
 
 /// Tiny extension-based MIME guess for outgoing attachments.
@@ -1398,6 +1559,92 @@ fn mime_guess_from_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn sent_attachment_repair_keeps_distinct_files_and_supports_preview_and_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = crate::config::Paths::for_tests(dir.path());
+        let core = crate::Core::start(paths.clone()).await.unwrap();
+        let stage = paths.draft_attachments_dir();
+        let first = stage.join("first").join("report.txt");
+        let second = stage.join("second").join("report.txt");
+        for (file, bytes) in [
+            (&first, b"first attachment".as_slice()),
+            (&second, b"second attachment".as_slice()),
+        ] {
+            tokio::fs::create_dir_all(file.parent().unwrap())
+                .await
+                .unwrap();
+            tokio::fs::write(file, bytes).await.unwrap();
+        }
+        let outside = dir.path().join("outside.txt");
+        tokio::fs::write(&outside, b"not staged").await.unwrap();
+        let outside = outside.to_string_lossy().into_owned();
+        let (thread, message) = core
+            .db
+            .write(move |conn| {
+                crate::db::testutil::seed_account(conn);
+                let (thread, message) =
+                    crate::db::testutil::seed_message(conn, "sender@example.test", "Sent", false);
+                conn.execute(
+                    "UPDATE messages SET is_outgoing=1,message_id='sent@example.test' WHERE id=?1",
+                    [message],
+                )?;
+                for (path, name) in [
+                    (first.to_string_lossy().into_owned(), "report.txt"),
+                    (second.to_string_lossy().into_owned(), "report.txt"),
+                    (outside, "outside.txt"),
+                ] {
+                    conn.execute(
+                    "INSERT INTO draft_attachments (draft_id,file_path,filename) VALUES (?1,?2,?3)",
+                    rusqlite::params![message,path,name],
+                )?;
+                }
+                Ok((thread, message))
+            })
+            .await
+            .unwrap();
+        repair_sent_attachments(&core).await.unwrap();
+        assert_eq!(repair_sent_attachments(&core).await.unwrap(), 0);
+        let detail = core.get_reader_thread(thread).await.unwrap();
+        let files = &detail.messages[0].attachments;
+        assert!(detail.thread.has_attachments);
+        assert_eq!(files.len(), 2);
+
+        let ids = files.iter().map(|file| file.id).collect::<Vec<_>>();
+        let provider_ids = core
+            .db
+            .write(move |conn| {
+                let planned =
+                    [("2", 16), ("3", 17)].map(|(section, size)| crate::mime::PlannedAttachment {
+                        section: section.into(),
+                        filename: Some("report.txt".into()),
+                        mime_type: "text/plain".into(),
+                        size,
+                        content_id: None,
+                        is_inline: false,
+                        transfer_encoding: "base64".into(),
+                    });
+                repo::messages::upsert_planned_attachments(conn, message, &planned)
+            })
+            .await
+            .unwrap();
+        assert_eq!(provider_ids, ids);
+        for (id, expected) in ids
+            .into_iter()
+            .zip(["first attachment", "second attachment"])
+        {
+            let preview = core.preview_attachment(id).await.unwrap();
+            assert!(
+                matches!(preview, crate::preview::AttachmentPreview::Text { text, .. } if text == expected)
+            );
+            let dest = dir.path().join(format!("saved-{id}.txt"));
+            core.save_attachment(id, dest.to_string_lossy().into_owned())
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read_to_string(dest).unwrap(), expected);
+        }
+    }
 
     #[tokio::test]
     async fn partial_delete_batch_preserves_done_members_on_error() {

@@ -1,12 +1,14 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Address, MessageDetail } from "../../ipc/types";
-import { addressName, longTime } from "../../lib/format";
+import { addressName, longTime, shortTime } from "../../lib/format";
 import type { chatContent } from "../../lib/chat";
+import { useReaderBody } from "../../queries/hooks";
 import { useUi } from "../../stores/ui";
 import { Avatar } from "../inbox/Avatar";
 import { Icon } from "../ui/Icon";
 import { MessageCard } from "./MessageCard";
+import { useNearViewport } from "./useNearViewport";
 
 type ChatContent = ReturnType<typeof chatContent>;
 export function ChatMessage({ message: m, content, parent, parentPreview, mine, mailboxEmail, focused, jump, reply, replyLocked }: {
@@ -15,9 +17,10 @@ export function ChatMessage({ message: m, content, parent, parentPreview, mine, 
   reply?: (mode: "reply" | "reply_all") => void;
   replyLocked?: boolean;
 }) {
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const [original, setOriginal] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [addressesOpen, setAddressesOpen] = useState(false);
   const files = m.attachments.filter(a => !a.isInline);
   const name = (addr: Address) => addr.email.toLowerCase() === mailboxEmail ? t("thread:chat.me") : addressName(addr);
   const previewLines = content.text.slice(0,620).split("\n");
@@ -33,24 +36,25 @@ export function ChatMessage({ message: m, content, parent, parentPreview, mine, 
       <header className="mm-chat-meta">
         <strong title={m.from.email}>{mine ? t("thread:chat.me") : addressName(m.from)}</strong>
         <time dateTime={new Date(m.date).toISOString()} title={longTime(m.date)}>
-          {new Date(m.date).toLocaleTimeString(i18n.language, {hour:"2-digit",minute:"2-digit"})}
+          {shortTime(m.date)}
         </time>
       </header>
-      <details className="mm-chat-addresses">
+      <details className="mm-chat-addresses" onToggle={(event) => setAddressesOpen(event.currentTarget.open)}>
         <summary>
           {m.to.length ? t("thread:msgTo") + " · " + m.to.slice(0,2).map(name).join(", ") + (m.to.length > 2 ? " +" + (m.to.length - 2) : "") : t("thread:chat.addresses")}
           {m.cc.length > 0 && <span> · {t("thread:msgCc")} {m.cc.length}</span>}
         </summary>
-        <dl>{([[t("thread:details.from"),[m.from]],[t("thread:msgTo"),m.to],[t("thread:msgCc"),m.cc]] as [string, Address[]][]).filter(([,list])=>list.length).map(([label,list])=>
-          <div key={label}><dt>{label}</dt><dd>{list.map(a=><span key={a.email}>{addressName(a)} &lt;{a.email}&gt;</span>)}</dd></div>)}</dl>
+        {addressesOpen && <dl>{([[t("thread:details.from"),[m.from]],[t("thread:msgTo"),m.to],[t("thread:msgCc"),m.cc]] as [string, Address[]][]).filter(([,list])=>list.length).map(([label,list])=>
+          <div key={label}><dt>{label}</dt><dd>{list.map(a=><span key={a.email}>{addressName(a)} &lt;{a.email}&gt;</span>)}</dd></div>)}</dl>}
       </details>
       {parent ? <button className="mm-parent" onClick={()=>jump(parent.id)} title={t("thread:chat.goParent")}>
         <strong>↩ {t("thread:chat.replyTo", {name:name(parent.from)})}</strong>
         <span>{parentPreview || t("thread:chat.original")}</span>
       </button> : (m.replyParentMid || m.draftParentId) && <div className="mm-parent-missing">↩ {t("thread:chat.missing")}</div>}
       <div className="mm-chat-text">{excerpt || (content.hasBody ? t(content.history ? "thread:chat.quoteOnly" : "thread:chat.rich") : t("thread:loadingMessage"))}</div>
+      {(m.bodyState === "none" || m.bodyState === "fetching") && <VisiblePendingBody message={m} />}
       {long && <button className="mm-read-more" onClick={()=>setExpanded(!expanded)}>{t(expanded ? "thread:chat.less" : "thread:chat.more")}</button>}
-      {content.embeddedImages && !original && <button className="mm-chat-media" onClick={()=>setOriginal(true)}><Icon name="paperclip" size={13}/>{t("thread:chat.images")}</button>}
+      {(content.embeddedImages || m.htmlDeferred && m.attachments.some(a => a.isInline && a.mimeType?.startsWith("image/"))) && !original && <button className="mm-chat-media" onClick={()=>setOriginal(true)}><Icon name="paperclip" size={13}/>{t("thread:chat.images")}</button>}
       {files.length > 0 && <div className="mm-chat-files">{files.map((file,index)=>
         <button key={file.id} onClick={()=>useUi.getState().set({attachmentPreview:{items:files,index,from:m.from,date:m.date,subject:m.subject}})}>
           <Icon name="paperclip" size={13}/>{file.filename || t("thread:attachment.fallbackName")}
@@ -63,4 +67,10 @@ export function ChatMessage({ message: m, content, parent, parentPreview, mine, 
       {original && <MessageCard message={m} expanded focused={false} onToggle={()=>setOriginal(false)} />}
     </div>
   </article>;
+}
+
+function VisiblePendingBody({ message }: { message: MessageDetail }) {
+  const { ref, near } = useNearViewport(true);
+  useReaderBody(message, near);
+  return <div ref={ref} className="h-px" aria-hidden />;
 }

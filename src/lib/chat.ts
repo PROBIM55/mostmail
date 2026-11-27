@@ -23,7 +23,7 @@ export function chatContent(message: MessageDetail) {
   const embeddedImages = /\[cid:[^\]\s]+\]/i.test(fresh);
   if (embeddedImages) fresh = fresh.replace(/\[cid:[^\]\s]+\]/gi, "");
   fresh = fresh.trim().replace(/\n(?:[ \t]*\n){2,}/g, "\n\n");
-  return { text: fresh, history: Boolean(tail), embeddedImages, hasBody: Boolean(html || message.textBody) };
+  return { text: fresh, history: Boolean(tail), embeddedImages, hasBody: Boolean(html || message.textBody || message.htmlDeferred) };
 }
 
 export function replyParents(messages: MessageDetail[]) {

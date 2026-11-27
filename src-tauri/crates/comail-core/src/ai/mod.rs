@@ -2092,6 +2092,7 @@ mod tests {
             body_state: "cached".into(),
             text_body: Some(body.to_string()),
             html_body: None,
+            html_deferred: false,
             automation_note: None,
             attachments: vec![],
             list_unsubscribe: None,

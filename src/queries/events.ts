@@ -37,6 +37,15 @@ async function refreshMailQueries() {
   ]);
 }
 
+export async function refreshChangedThread(id: number) {
+  const keys = [["thread", id], ["message-body", id]] as const;
+  // A first fetch has no previous data, so invalidateQueries alone can
+  // reuse the in-flight promise and accidentally clear the invalidation
+  // when that older body arrives.
+  await Promise.all(keys.map((queryKey) => queryClient.cancelQueries({ queryKey })));
+  await Promise.all(keys.map((queryKey) => queryClient.invalidateQueries({ queryKey })));
+}
+
 /** Setting + OS-permission gate shared by every desktop notification. */
 async function notificationsAllowed(): Promise<boolean> {
   const settings = queryClient.getQueryData<Settings>(["settings"]);
@@ -162,23 +171,30 @@ export function useBackendEvents() {
   }, []);
 
   useEffect(() => {
-    const offs = [
-      onEvent("mail:new", () => {
+    let mailRefresh: ReturnType<typeof setTimeout> | undefined;
+    const changedThreads = new Set<number>();
+    const scheduleMailRefresh = (threadIds: number[] = []) => {
+      for (const id of threadIds) changedThreads.add(id);
+      if (mailRefresh !== undefined) return;
+      mailRefresh = setTimeout(() => {
+        mailRefresh = undefined;
         void queryClient.invalidateQueries({ queryKey: ["threads"] });
         void queryClient.invalidateQueries({ queryKey: ["bundles"] });
         void queryClient.invalidateQueries({ queryKey: ["unreadCounts"] });
+        for (const id of changedThreads) void refreshChangedThread(id);
+        changedThreads.clear();
+      }, 180);
+    };
+    const offs = [
+      onEvent("mail:new", () => {
+        scheduleMailRefresh();
         void queryClient.invalidateQueries({ queryKey: ["emailStats"] });
         // calendar invites arrive by mail
         void queryClient.invalidateQueries({ queryKey: ["events"] });
         playSound("new-email");
       }),
       onEvent("mail:updated", ({ threadIds }) => {
-        void queryClient.invalidateQueries({ queryKey: ["threads"] });
-        void queryClient.invalidateQueries({ queryKey: ["bundles"] });
-        void queryClient.invalidateQueries({ queryKey: ["unreadCounts"] });
-        for (const id of threadIds) {
-          void queryClient.invalidateQueries({ queryKey: ["thread", id] });
-        }
+        scheduleMailRefresh(threadIds);
       }),
       onEvent("thread:woke", ({ threadId }) => {
         void queryClient.invalidateQueries({ queryKey: ["threads"] });
@@ -303,7 +319,10 @@ export function useBackendEvents() {
         });
       }),
     ];
-    return () => offs.forEach((off) => off());
+    return () => {
+      clearTimeout(mailRefresh);
+      offs.forEach((off) => off());
+    };
   }, []);
 
   useEffect(() => {

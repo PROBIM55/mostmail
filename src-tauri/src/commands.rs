@@ -139,13 +139,29 @@ pub async fn list_threads(
 }
 
 #[tauri::command]
-pub async fn get_thread(state: State<'_, AppState>, thread_id: i64) -> CmdResult<ThreadDetail> {
-    state.core.get_thread(thread_id).await.map_err(err)
+pub async fn get_thread(
+    state: State<'_, AppState>,
+    thread_id: i64,
+    reader: Option<bool>,
+) -> CmdResult<ThreadDetail> {
+    if reader.unwrap_or(false) {
+        state.core.get_reader_thread(thread_id).await.map_err(err)
+    } else {
+        state.core.get_thread(thread_id).await.map_err(err)
+    }
 }
 
 #[tauri::command]
-pub async fn get_body(state: State<'_, AppState>, message_id: i64) -> CmdResult<MessageDetail> {
-    state.core.get_body(message_id).await.map_err(err)
+pub async fn get_body(
+    state: State<'_, AppState>,
+    message_id: i64,
+    reader: Option<bool>,
+) -> CmdResult<MessageDetail> {
+    if reader.unwrap_or(false) {
+        state.core.get_reader_body(message_id).await.map_err(err)
+    } else {
+        state.core.get_body(message_id).await.map_err(err)
+    }
 }
 
 #[tauri::command]
