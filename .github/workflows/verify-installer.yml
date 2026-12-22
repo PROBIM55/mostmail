@@ -125,12 +125,23 @@ jobs:
                 # Wait past the ten-second startup visibility fallback.
                 Start-Sleep 11
                 $client.Refresh()
-                if (!$client.CloseMainWindow()) { throw 'Close request was not delivered' }
-                Start-Sleep 3
-                $client.Refresh()
-                if ($client.HasExited -or $client.MainWindowHandle -ne [IntPtr]::Zero) {
-                  throw 'Expected MostMail to hide its window and keep running'
+                # A hidden window retains its HWND, and Process can report a
+                # different top-level window. Track visibility of this exact one.
+                Add-Type -Name MainWindow -Namespace MostMailTest -MemberDefinition '
+                  [System.Runtime.InteropServices.DllImport("user32.dll")]
+                  public static extern bool IsWindowVisible(System.IntPtr hwnd);
+                '
+                $window = $client.MainWindowHandle
+                if ($client.MainWindowTitle -ne 'MostMail' -or ![MostMailTest.MainWindow]::IsWindowVisible($window)) {
+                  throw 'Expected a visible MostMail window before closing'
                 }
+                if (!$client.CloseMainWindow()) { throw 'Close request was not delivered' }
+                for ($i=0; $i -lt 60 -and [MostMailTest.MainWindow]::IsWindowVisible($window); $i++) {
+                  Start-Sleep -Milliseconds 250
+                }
+                Start-Sleep 2
+                if ($client.HasExited) { throw 'MostMail exited instead of remaining in the tray' }
+                if ([MostMailTest.MainWindow]::IsWindowVisible($window)) { throw 'Main window still visible' }
                 Write-Host 'Close to tray OK'
               } finally {
                 if (!$client.HasExited) {
