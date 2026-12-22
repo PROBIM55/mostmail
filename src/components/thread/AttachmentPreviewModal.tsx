@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next";
 import { call } from "../../ipc/commands";
 import { errorMessage } from "../../ipc/errors";
 import { MOCK_MODE } from "../../ipc/mock";
-import type { AttachmentMeta, AttachmentPreview } from "../../ipc/types";
+import type { ArchiveMember, AttachmentMeta, AttachmentPreview } from "../../ipc/types";
+import { ArchiveViewer } from "./viewer/ArchiveViewer";
 import { fileKind, type FileKind } from "../../lib/fileKind";
 import { addressName, formatSize, longTime } from "../../lib/format";
 import { useAttachmentPreview } from "../../queries/hooks";
@@ -40,7 +41,7 @@ const INFO_KEY = "comail.viewer.info";
 export function AttachmentPreviewModal() {
   const state = useUi((s) => s.attachmentPreview);
   if (!state || state.items.length === 0) return null;
-  return <Viewer state={state} />;
+  return <Viewer state={state} key={state.items[state.index]?.id} />;
 }
 
 function Viewer({ state }: { state: AttachmentViewerState }) {
@@ -52,6 +53,8 @@ function Viewer({ state }: { state: AttachmentViewerState }) {
   const kind = fileKind(attachment.filename, attachment.mimeType);
   const name = attachment.filename ?? t("thread:attachment.fallbackName");
   const preview = useAttachmentPreview(attachment.id);
+  const [member, setMember] = useState<ArchiveMember | null>(null);
+  const saveName = member?.path.split("/").pop() || name;
   const [info, setInfo] = useState(() => {
     try {
       return localStorage.getItem(INFO_KEY) === "1";
@@ -84,6 +87,7 @@ function Viewer({ state }: { state: AttachmentViewerState }) {
   }, []);
 
   const openExternally = async () => {
+    if (member) return;
     try {
       if (MOCK_MODE) {
         pushToast({ kind: "info", message: t("thread:attachment.savedMock", { name }) });
@@ -102,18 +106,18 @@ function Viewer({ state }: { state: AttachmentViewerState }) {
     }
     try {
       const { save } = await import("@tauri-apps/plugin-dialog");
-      const dest = await save({ defaultPath: name });
+      const dest = await save({ defaultPath: saveName });
       if (!dest) return; // user cancelled
-      await call("save_attachment", { attachmentId: attachment.id, dest });
-      pushToast({ kind: "info", message: t("thread:attachment.preview.downloaded", { name }) });
+      await call("save_attachment", { attachmentId: attachment.id, dest, entryId: member?.id });
+      pushToast({ kind: "info", message: t("thread:attachment.preview.downloaded", { name: saveName }) });
     } catch (e) {
       pushToast({ kind: "error", message: t("thread:attachment.openFailed", { detail: errorMessage(e) }) });
     }
   };
 
   const actions = useMemo(
-    () => ({ download: () => void download(), openExternally: () => void openExternally() }),
-    [attachment.id], // eslint-disable-line react-hooks/exhaustive-deps
+    () => ({ download: () => void download(), openExternally: member ? undefined : () => void openExternally() }),
+    [attachment.id, member], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
   // Sheets mount after the async preview. Leave capture to their cell navigation.
@@ -123,6 +127,7 @@ function Viewer({ state }: { state: AttachmentViewerState }) {
       return true;
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return false;
+    if (member) return false;
     switch (e.key) {
       case "ArrowLeft":
         goTo(index - 1);
@@ -181,10 +186,10 @@ function Viewer({ state }: { state: AttachmentViewerState }) {
 
           <div className="flex items-center gap-1">
             <IconButton icon="info" label={t("thread:attachment.preview.details")} shortcut="I" active={info} onClick={toggleInfo} />
-            <IconButton icon="external" label={t("thread:attachment.preview.openExternally")} shortcut="O" onClick={() => void openExternally()} />
+            {!member && <IconButton icon="external" label={t("thread:attachment.preview.openExternally")} shortcut="O" onClick={() => void openExternally()} />}
             <button type="button" className="co-viewer-action is-primary ml-1" onClick={() => void download()} title={`${t("thread:attachment.preview.download")} (⌘S)`}>
               <ViewerIcon name="download" size={14} />
-              {t("thread:attachment.preview.download")}
+              {t(member ? "thread:attachment.preview.saveMember" : preview.data?.kind === "archive" ? "thread:attachment.preview.saveArchive" : "thread:attachment.preview.download")}
             </button>
             <span className="mx-1.5 h-5 w-px bg-hairline-strong" aria-hidden />
             <IconButton icon="close" label={t("action.close")} shortcut="Esc" onClick={close} />
@@ -203,6 +208,9 @@ function Viewer({ state }: { state: AttachmentViewerState }) {
               </EmptyState>
             ) : !preview.data ? (
               <LoadingPage />
+            ) : preview.data.kind === "archive" ? (
+              <ArchiveViewer archive={preview.data} attachmentId={attachment.id} selected={member} choose={setMember}
+                render={(item, data) => <PreviewBody key={item.id} preview={data} attachmentId={attachment.id} entryId={item.id} kind={fileKind(item.path, null)} />} />
             ) : (
               <PreviewBody key={attachment.id} attachmentId={attachment.id} preview={preview.data} kind={kind} />
             )}
@@ -318,7 +326,7 @@ function kindName(kind: FileKind, t: (k: string, o?: Record<string, unknown>) =>
   return t(`thread:attachment.kind.${kind.family}`);
 }
 
-function PreviewBody({ preview, kind, attachmentId }: { preview: AttachmentPreview; kind: FileKind; attachmentId: number }) {
+function PreviewBody({ preview, kind, attachmentId, entryId }: { preview: AttachmentPreview; kind: FileKind; attachmentId: number; entryId?: number }) {
   const { t } = useTranslation();
   switch (preview.kind) {
     case "image":
@@ -326,11 +334,11 @@ function PreviewBody({ preview, kind, attachmentId }: { preview: AttachmentPrevi
     case "pdf":
       return <PdfViewer base64={preview.base64} />;
     case "pdfFile":
-      return <PdfViewer attachmentId={attachmentId} />;
+      return <PdfViewer attachmentId={attachmentId} entryId={entryId} />;
     case "ifc":
-      return <IfcViewer attachmentId={attachmentId} />;
+      return <IfcViewer attachmentId={attachmentId} entryId={entryId} />;
     case "workbook":
-      return <SheetViewer sheets={[preview.sheet]} book={preview} attachmentId={attachmentId} />;
+      return <SheetViewer sheets={[preview.sheet]} book={preview} attachmentId={attachmentId} entryId={entryId} />;
     case "html":
       return <DocViewer html={preview.html} />;
     case "sheet":
@@ -340,6 +348,8 @@ function PreviewBody({ preview, kind, attachmentId }: { preview: AttachmentPrevi
     case "text":
       return <TextViewer text={preview.text} truncated={preview.truncated} />;
     case "unsupported":
+      if (preview.reason === "archive_error") return <EmptyState icon={<FileBadge kind={kind} size={60} />}
+        title={t("thread:attachment.preview.archiveError")} body={t("thread:attachment.preview.archiveErrorHint")}><ViewerFallbackActions /></EmptyState>;
       return (
         <EmptyState
           icon={<FileBadge kind={kind} size={72} />}

@@ -25,7 +25,7 @@ interface PageSize {
  * of canvases. Zoom keeps the reading position; the thumbnail rail tracks the
  * current page.
  */
-export function PdfViewer({ base64, attachmentId }: { base64?: string; attachmentId?: number }) {
+export function PdfViewer({ base64, attachmentId, entryId }: { base64?: string; attachmentId?: number; entryId?: number }) {
   const { t } = useTranslation();
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [sizes, setSizes] = useState<PageSize[]>([]);
@@ -51,7 +51,7 @@ export function PdfViewer({ base64, attachmentId }: { base64?: string; attachmen
       pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
       if (cancelled) return;
       const bytes = attachmentId != null
-        ? new Uint8Array(await call("preview_binary", { attachmentId }))
+        ? new Uint8Array(await call("preview_binary", { attachmentId, entryId }))
         : Uint8Array.from(atob(base64 ?? ""), (c) => c.charCodeAt(0));
       if (cancelled) return;
       const task = pdfjs.getDocument({ data: bytes });
@@ -80,7 +80,7 @@ export function PdfViewer({ base64, attachmentId }: { base64?: string; attachmen
       cancelled = true;
       void held.task?.destroy();
     };
-  }, [base64, attachmentId]);
+  }, [base64, attachmentId, entryId]);
 
   useElementSize(scrollerRef, (w, h) => setBox({ w, h }), doc);
 

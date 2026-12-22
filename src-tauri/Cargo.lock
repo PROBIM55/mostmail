@@ -955,7 +955,7 @@ dependencies = [
 
 [[package]]
 name = "comail"
-version = "0.2.47"
+version = "0.2.48"
 dependencies = [
  "comail-core",
  "serde",
@@ -979,7 +979,7 @@ dependencies = [
 
 [[package]]
 name = "comail-core"
-version = "0.2.47"
+version = "0.2.48"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -995,6 +995,8 @@ dependencies = [
  "csv",
  "deunicode",
  "dirs",
+ "encoding_rs",
+ "flate2",
  "futures",
  "hf-hub",
  "hickory-resolver",
@@ -1007,13 +1009,16 @@ dependencies = [
  "pulldown-cmark",
  "quick-xml 0.41.0",
  "rand 0.9.4",
+ "rar-reader",
  "regex",
  "reqwest 0.12.28",
  "rusqlite",
  "rustls",
  "serde",
  "serde_json",
+ "sevenz-rust2",
  "sha2 0.10.9",
+ "tar",
  "tempfile",
  "thiserror 2.0.18",
  "tokenizers 0.23.1",
@@ -3723,6 +3728,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzma-rust2"
+version = "0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
+
+[[package]]
 name = "mac-notification-sys"
 version = "0.6.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4773,9 +4784,9 @@ checksum = "439ee305def115ba05938db6eb1644ff94165c5ab5e9420d1c1bcedbba909391"
 
 [[package]]
 name = "ppmd-rust"
-version = "1.5.0"
+version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "196a7c80b9a7652aba7cc070827516c2abe4ccdf53d128e1944003cf5726cff1"
+checksum = "4edb17caef3dff99bf51ec861740f49c9f101414b977badc7799eaa8e3f5784c"
 
 [[package]]
 name = "ppv-lite86"
@@ -5097,6 +5108,12 @@ checksum = "caa0f4137e1c0a72f4c651489402276c8e8e1cf081f3b0ba156d2cbeef09e86a"
 dependencies = [
  "rand_core 0.10.1",
 ]
+
+[[package]]
+name = "rar-reader"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c7fe14c4af845152fdef04b4b16be2745c7539d946972cd6c72f7fae58982f7"
 
 [[package]]
 name = "raw-cpuid"
@@ -5870,6 +5887,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "170fb83ab34de17dc69aa7c67482b22218ddb85da56546f9bd6b929e32a05930"
 dependencies = [
  "stable_deref_trait",
+]
+
+[[package]]
+name = "sevenz-rust2"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "efc3f083f72b3e6eb599b32659a3fad0297d5b0eb36ba219c56c7143c3fc768d"
+dependencies = [
+ "bzip2",
+ "crc32fast",
+ "flate2",
+ "js-sys",
+ "lzma-rust2 0.27.0",
+ "ppmd-rust",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -8996,7 +9028,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hmac",
  "indexmap 2.14.0",
- "lzma-rust2",
+ "lzma-rust2 0.22.0",
  "memchr",
  "nix",
  "pbkdf2",

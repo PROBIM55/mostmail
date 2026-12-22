@@ -37,8 +37,8 @@ export function fileKind(filename: string | null, mimeType: string | null): File
     return pick("sheet", "XLS", "#1a9e5b");
   if (["ppt", "pptx", "ppsx", "odp"].includes(ext) || mime.includes("presentation") || mime.includes("powerpoint"))
     return pick("slides", "PPT", "#e8590c");
-  if (["zip", "rar", "7z", "tar", "gz"].includes(ext) || mime.includes("zip") || mime.includes("compressed"))
-    return pick("archive", "ZIP", "#a16207");
+  if (["zip", "rar", "7z", "tar", "gz", "tgz"].includes(ext) || mime.includes("zip") || mime.includes("compressed"))
+    return pick("archive", ext && ext.length <= 4 ? ext.toUpperCase() : "ZIP", "#a16207");
   if (IMAGE_EXTS.includes(ext) || mime.startsWith("image/")) return pick("image", "IMG", "#8b5cf6");
   if (["mp4", "mov", "avi", "mkv", "webm"].includes(ext) || mime.startsWith("video/"))
     return pick("video", "VID", "#db2777");

@@ -138,7 +138,10 @@ export function useReaderBody(message: MessageDetail | null, enabled: boolean, l
     enabled: message != null && enabled,
     refetchInterval: (query) => {
       const state = query.state.data?.bodyState;
-      return state === "none" || state === "fetching" ? 15_000 : false;
+      if (state !== "none" && state !== "fetching") return false;
+      // Fallback if the completion event was missed. New reads are coalesced
+      // by the native reader. Back off when a mailbox stays unavailable.
+      return Math.min(15_000, 800 * 2 ** Math.min(5, query.state.dataUpdateCount - 1));
     },
     staleTime: THREAD_STALE_MS,
     gcTime: 2 * THREAD_STALE_MS,

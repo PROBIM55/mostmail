@@ -86,7 +86,9 @@ export interface SheetPreview {
 
 /** Safe preview payload built in Rust (see comail-core/src/preview.rs).
  *  `html` variants are ammonia-sanitized; render them in a sandboxed iframe. */
+export type ArchiveMember = { id: number; path: string; size: number; locked: boolean; oversized: boolean };
 export type AttachmentPreview =
+  | { kind: "archive"; entries: ArchiveMember[]; skipped: number }
   | { kind: "image"; dataUri: string }
   | { kind: "pdf"; base64: string }
   | { kind: "pdfFile" }
@@ -1121,17 +1123,18 @@ export interface Commands {
   get_attachment(args: { attachmentId: number }): Promise<string>;
   open_attachment(args: { attachmentId: number }): Promise<void>;
   /** Saves (downloads) the attachment to a chosen destination path. */
-  save_attachment(args: { attachmentId: number; dest: string }): Promise<void>;
+  save_attachment(args: { attachmentId: number; dest: string; entryId?: number }): Promise<void>;
   /** Reveals the app's logs folder in the OS file manager. */
   open_logs_dir(args: Record<string, never>): Promise<void>;
   /** Brings the (possibly tray-hidden) main window forward and focuses it. */
   focus_main_window(args: Record<string, never>): Promise<void>;
   /** Converts the attachment to a safe in-app preview payload. */
   preview_attachment(args: {
+    entryId?: number;
     attachmentId: number;
     sheetIndex?: number;
   }): Promise<AttachmentPreview>;
-  preview_binary(args: { attachmentId: number }): Promise<ArrayBuffer | number[]>;
+  preview_binary(args: { attachmentId: number; entryId?: number }): Promise<ArrayBuffer | number[]>;
   list_folders(args: { accountId?: number | null }): Promise<FolderInfo[]>;
 
   perform_action(args: { args: PerformActionArgs }): Promise<ActionResult>;

@@ -10,6 +10,7 @@ import type {
   Settings,
   SyncProgressEvent,
   SyncStatus,
+  ThreadDetail,
 } from "../ipc/types";
 import { parseMailto } from "../lib/mailto";
 import { extendStartupQuiet, markSoundsReady, playSound } from "../lib/sound";
@@ -174,7 +175,17 @@ export function useBackendEvents() {
     let mailRefresh: ReturnType<typeof setTimeout> | undefined;
     const changedThreads = new Set<number>();
     const scheduleMailRefresh = (threadIds: number[] = []) => {
-      for (const id of threadIds) changedThreads.add(id);
+      for (const id of threadIds) {
+        // A visible reader waiting for text must not wait for the inbox debounce.
+        const waiting = useUi.getState().openThreadId === id &&
+          queryClient.getQueryData<ThreadDetail>(["thread", id])?.messages.some(
+            m => m.bodyState === "none" || m.bodyState === "fetching",
+          );
+        if (waiting) {
+          changedThreads.delete(id);
+          void refreshChangedThread(id);
+        } else changedThreads.add(id);
+      }
       if (mailRefresh !== undefined) return;
       mailRefresh = setTimeout(() => {
         mailRefresh = undefined;

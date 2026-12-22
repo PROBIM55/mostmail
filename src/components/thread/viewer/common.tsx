@@ -181,7 +181,7 @@ export function ZoomLabel({ scale, onClick, title }: { scale: number; onClick?: 
 
 export interface ViewerActions {
   download: () => void;
-  openExternally: () => void;
+  openExternally?: () => void;
 }
 
 /** Provided by the viewer shell so renderers' dead-end states can offer a way out. */
@@ -194,10 +194,10 @@ export function ViewerFallbackActions() {
   if (!actions) return null;
   return (
     <>
-      <button type="button" className="co-viewer-action is-primary" onClick={actions.openExternally}>
+      {actions.openExternally && <button type="button" className="co-viewer-action is-primary" onClick={actions.openExternally}>
         <ViewerIcon name="external" size={14} />
         {t("thread:attachment.preview.openExternally")}
-      </button>
+      </button>}
       <button type="button" className="co-viewer-action" onClick={actions.download}>
         <ViewerIcon name="download" size={14} />
         {t("thread:attachment.preview.download")}

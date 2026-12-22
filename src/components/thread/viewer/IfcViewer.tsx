@@ -13,7 +13,7 @@ type Scene = {
 };
 const prefix = "thread:attachment.preview.";
 
-export function IfcViewer({ attachmentId }: { attachmentId: number }) {
+export function IfcViewer({ attachmentId, entryId }: { attachmentId: number; entryId?: number }) {
   const { t } = useTranslation();
   const canvas = useRef<HTMLCanvasElement>(null);
   const scene = useRef<Scene | null>(null);
@@ -39,7 +39,7 @@ export function IfcViewer({ attachmentId }: { attachmentId: number }) {
       if (cancelled || !canvas.current) return;
       scene.current = mod.createScene(canvas.current);
       // Some WebViews fall back to a JSON array instead of binary IPC.
-      const raw = await call("preview_binary", { attachmentId });
+      const raw = await call("preview_binary", { attachmentId, entryId });
       if (cancelled) return;
       const bytes = raw instanceof ArrayBuffer ? raw : Uint8Array.from(raw).buffer;
       worker = new Worker(new URL("/ifc/worker.js", location.href), { type: "module" });
@@ -66,7 +66,7 @@ export function IfcViewer({ attachmentId }: { attachmentId: number }) {
       scene.current?.dispose();
       scene.current = null;
     };
-  }, [attachmentId]);
+  }, [attachmentId, entryId]);
 
   if (error) return <EmptyState icon={<ViewerIcon name="alert" size={36} />} title={t(prefix + "ifcError")} body={t(prefix + "ifcHint")}>
     <ViewerFallbackActions />

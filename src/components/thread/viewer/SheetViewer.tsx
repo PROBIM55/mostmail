@@ -12,17 +12,17 @@ const HEAD = 26;
 const GUTTER = 52;
 const prefix = "thread:attachment.preview.";
 
-export function SheetViewer({ sheets, book, attachmentId }: { sheets: SheetPreview[]; book?: Book; attachmentId?: number }) {
+export function SheetViewer({ sheets, book, attachmentId, entryId }: { sheets: SheetPreview[]; book?: Book; attachmentId?: number; entryId?: number }) {
   const { t } = useTranslation();
   const [active, setActive] = useState(book?.index ?? 0);
   const [zoom, setZoom] = useState(100);
   const names = book?.names ?? sheets.map(s => s.name);
   const fetchSheet = !!book && active !== book.index;
   const more = useQuery({
-    queryKey: ["attachment-sheet", attachmentId, active],
+    queryKey: ["attachment-sheet", attachmentId, entryId, active],
     enabled: fetchSheet && attachmentId != null,
     queryFn: async () => {
-      const data = await call("preview_attachment", { attachmentId: attachmentId!, sheetIndex: active });
+      const data = await call("preview_attachment", { attachmentId: attachmentId!, sheetIndex: active, entryId });
       if (data.kind !== "workbook" || data.index !== active) throw Error("Worksheet unavailable");
       return data.sheet;
     },

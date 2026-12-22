@@ -8,6 +8,7 @@ use serde::Serialize;
 use std::io::{Cursor, Read};
 use std::path::Path;
 
+pub(crate) mod archive;
 mod workbook;
 
 /// Default limit for formats that must be materialised in memory.
@@ -41,6 +42,10 @@ pub struct SlidePreview {
     rename_all_fields = "camelCase"
 )]
 pub enum AttachmentPreview {
+    Archive {
+        entries: Vec<archive::Member>,
+        skipped: usize,
+    },
     /// Raster/vector image, delivered as a data URI (rendered in an <img>,
     /// where SVG scripts never execute).
     Image {
@@ -92,6 +97,9 @@ fn kind(filename: Option<&str>, mime: Option<&str>) -> Format {
 }
 
 pub fn file_limit(filename: Option<&str>, mime: Option<&str>) -> usize {
+    if archive::supports(filename, mime) {
+        return STREAM_BYTES;
+    }
     match kind(filename, mime) {
         Format::Xlsx | Format::Xlsb | Format::Csv(_) | Format::Ifc(_) | Format::Pdf => STREAM_BYTES,
         Format::Docx | Format::Pptx | Format::OpenText(_) => 64 * 1024 * 1024,
@@ -124,6 +132,14 @@ pub fn binary_file(path: &Path, filename: Option<&str>, mime: Option<&str>) -> O
     if file.metadata().ok()?.len() > STREAM_BYTES as u64 {
         return None;
     }
+    binary_reader(file, filename, mime)
+}
+
+fn binary_reader(
+    file: impl Read + std::io::Seek,
+    filename: Option<&str>,
+    mime: Option<&str>,
+) -> Option<Vec<u8>> {
     match kind(filename, mime) {
         Format::Ifc(true) => {
             let mut zip = zip::ZipArchive::new(file).ok()?;
@@ -154,6 +170,28 @@ pub fn file_preview(
     if file.metadata().map_or(true, |m| m.len() > limit as u64) {
         return too_large();
     }
+    if archive::supports(filename, mime) {
+        return archive::list(file, filename, mime).unwrap_or_else(|| {
+            AttachmentPreview::Unsupported {
+                reason: "archive_error".into(),
+            }
+        });
+    }
+    let size = file.metadata().map_or(0, |m| m.len());
+    preview_reader(file, filename, mime, index, size)
+}
+
+fn preview_reader(
+    file: impl Read + std::io::Seek,
+    filename: Option<&str>,
+    mime: Option<&str>,
+    index: usize,
+    size: u64,
+) -> AttachmentPreview {
+    let limit = file_limit(filename, mime);
+    if size > limit as u64 {
+        return too_large();
+    }
     match kind(filename, mime) {
         Format::Xlsx => {
             workbook::xlsx(file, index).unwrap_or_else(|| unsupported_parse("invalid workbook"))
@@ -161,7 +199,6 @@ pub fn file_preview(
         Format::Xlsb => workbook::xlsb(file, index)
             .unwrap_or_else(|| unsupported_parse("invalid binary workbook")),
         Format::Csv(delim) => {
-            let size = file.metadata().map_or(0, |m| m.len());
             let Some(bytes) = read_limited(file.take(8 * 1024 * 1024), 8 * 1024 * 1024) else {
                 return unsupported_parse("unreadable CSV");
             };
@@ -785,6 +822,151 @@ mod tests {
             w.write_all(content.as_bytes()).unwrap();
         }
         w.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn archive_preview_keeps_paths_and_selects_entries_by_number() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("test.zip");
+        let data = zip_with(&[
+            ("Папка 1/План.txt", "первый"),
+            ("Папка 2/План.txt", "второй"),
+            ("PDF/Plan.pdf", "%PDF-file"),
+        ]);
+        std::fs::write(&path, &data).unwrap();
+        let name = Some("test.zip");
+        let AttachmentPreview::Archive { entries, skipped } = file_preview(&path, name, None, 0)
+        else {
+            panic!()
+        };
+        assert_eq!(skipped, 0);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[1].path, "Папка 2/План.txt");
+        let item = archive::member(&path, name, None, entries[1].id).unwrap();
+        let AttachmentPreview::Text { text, .. } = item.preview(0) else {
+            panic!()
+        };
+        assert_eq!(text, "второй");
+        assert_eq!(
+            archive::member(&path, name, None, 2)
+                .unwrap()
+                .binary()
+                .unwrap(),
+            b"%PDF-file"
+        );
+        assert!(archive::member(&path, name, None, 3).is_none());
+        assert!(archive::member(&path, Some("regular.xlsx"), Some("application/zip"), 0).is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), data);
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn archive_rar_and_seven_list_read_and_save_marked_copy() {
+        use base64::Engine;
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("copy.txt");
+        // Tiny single-volume archives containing only hello.txt.
+        for (name, encoded) in [
+            (
+                "test.rar",
+                "UmFyIRoHAM+QcwAADQAAAAAAAADjk3QAgCkABQAAAAUAAAAChqYQNgAAAAAUMAkAIAAAAGhlbGxvLnR4dGhlbGxvBLB7AAAHAA==",
+            ),
+            (
+                "test.7z",
+                "N3q8ryccAAQu08J+CQAAAAAAAABOAAAAAAAAALUPN0sBAARoZWxsbwABBAYAAQkJAAcLAQABISEBAAwFAAgKAYamEDYAAAUBGQwAAAAAAAAAAAAAAAARFQBoAGUAbABsAG8ALgB0AHgAdAAAABUGAQAgAAAAAAA=",
+            ),
+        ] {
+            let path = tmp.path().join(name);
+            std::fs::write(
+                &path,
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .unwrap(),
+            )
+            .unwrap();
+            let AttachmentPreview::Archive { entries, .. } =
+                file_preview(&path, Some(name), None, 0)
+            else {
+                panic!("{name}")
+            };
+            assert_eq!(entries[0].path, "hello.txt");
+            let item = archive::member(&path, Some(name), None, entries[0].id).unwrap();
+            assert_eq!(item.data, b"hello");
+            std::fs::write(&dest, b"before").unwrap();
+            item.save(&dest).unwrap();
+            assert_eq!(std::fs::read(&dest).unwrap(), b"hello");
+            #[cfg(windows)]
+            assert!(
+                std::fs::read_to_string(tmp.path().join("copy.txt:Zone.Identifier"))
+                    .unwrap()
+                    .contains("ZoneId=3")
+            );
+        }
+    }
+
+    #[test]
+    fn archive_tar_and_gzip_validate_trailer_even_after_first_file() {
+        use std::io::Write;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("test.tgz");
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(5);
+        header.set_cksum();
+        tar.append_data(&mut header, "hello.txt", &b"hello"[..])
+            .unwrap();
+        let raw = tar.into_inner().unwrap();
+        std::fs::write(&path, &raw).unwrap();
+        assert_eq!(
+            archive::member(&path, Some("file.tar"), None, 0)
+                .unwrap()
+                .data,
+            b"hello"
+        );
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&raw).unwrap();
+        let mut data = encoder.finish().unwrap();
+        std::fs::write(&path, &data).unwrap();
+        assert_eq!(
+            archive::member(&path, Some("file.tgz"), None, 0)
+                .unwrap()
+                .data,
+            b"hello"
+        );
+        let crc = data.len() - 8;
+        data[crc] ^= 1;
+        std::fs::write(&path, data).unwrap();
+        assert!(archive::member(&path, Some("file.tgz"), None, 0).is_none());
+        assert!(matches!(
+            file_preview(&path, Some("file.tar.gz"), None, 0),
+            AttachmentPreview::Unsupported { .. }
+        ));
+    }
+
+    #[test]
+    fn archive_rejects_traversal_and_broken_inputs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("test.zip");
+        std::fs::write(
+            &path,
+            zip_with(&[("../unsafe.txt", "hidden"), ("valid.csv", "a,b")]),
+        )
+        .unwrap();
+        let AttachmentPreview::Archive { entries, skipped } =
+            file_preview(&path, Some("test.zip"), None, 0)
+        else {
+            panic!()
+        };
+        assert_eq!(skipped, 1);
+        assert_eq!(entries[0].id, 1);
+        assert!(archive::member(&path, Some("test.zip"), None, 0).is_none());
+        std::fs::write(&path, b"damaged").unwrap();
+        for name in ["test.zip", "test.rar", "test.7z", "test.tar.gz"] {
+            assert!(matches!(
+                file_preview(&path, Some(name), None, 0),
+                AttachmentPreview::Unsupported { .. }
+            ));
+        }
     }
 
     #[test]

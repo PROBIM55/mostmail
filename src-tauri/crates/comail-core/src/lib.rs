@@ -2134,6 +2134,65 @@ impl Core {
         Ok(())
     }
 
+    /// Resolve the parent through the attachment cache and keep decompression
+    /// off the mail/IPC threads. Never pass a member name to a shell.
+    async fn with_archive_entry<T: Send + 'static>(
+        &self,
+        id: i64,
+        entry: usize,
+        handle: impl FnOnce(preview::archive::Selected) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let (name, mime, size) = self.preview_metadata(id).await?;
+        if !preview::archive::supports(name.as_deref(), mime.as_deref())
+            || size
+                .is_some_and(|n| n > preview::file_limit(name.as_deref(), mime.as_deref()) as i64)
+        {
+            return Err(CoreError::Other("Unsupported archive".into()));
+        }
+        let path = self.get_attachment(id).await?;
+        static READER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let permit = READER.acquire().await.map_err(|_| CoreError::Offline)?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let member = preview::archive::member(
+                std::path::Path::new(&path),
+                name.as_deref(),
+                mime.as_deref(),
+                entry,
+            )
+            .ok_or_else(|| CoreError::Other("Cannot read archive entry".into()))?;
+            handle(member)
+        })
+        .await
+        .map_err(|_| CoreError::Other("Archive reader stopped".into()))?
+    }
+
+    pub async fn preview_member(
+        &self,
+        id: i64,
+        entry: usize,
+        sheet: usize,
+    ) -> Result<preview::AttachmentPreview> {
+        self.with_archive_entry(id, entry, move |m| Ok(m.preview(sheet)))
+            .await
+    }
+
+    pub async fn member_binary(&self, id: i64, entry: usize) -> Result<Vec<u8>> {
+        self.with_archive_entry(id, entry, |m| {
+            m.binary()
+                .ok_or_else(|| CoreError::Other("Invalid archive document".into()))
+        })
+        .await
+    }
+
+    pub async fn save_member(&self, id: i64, entry: usize, dest: String) -> Result<()> {
+        self.with_archive_entry(id, entry, move |m| {
+            m.save(std::path::Path::new(&dest))?;
+            Ok(())
+        })
+        .await
+    }
+
     async fn preview_metadata(
         &self,
         attachment_id: i64,

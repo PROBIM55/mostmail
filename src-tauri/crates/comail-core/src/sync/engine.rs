@@ -730,6 +730,13 @@ async fn run_body_fetcher(
     mut rx: mpsc::UnboundedReceiver<PriorityFetchCmd>,
 ) {
     let account_id = config.id;
+    // Exchange uses independent HTTP reads. Keep the IMAP attachment worker
+    // free and do not wait for a whole thread before servicing the next click.
+    let exchange = config.is_most_bridge().then(|| {
+        let (tx, rx) = mpsc::unbounded_channel();
+        tokio::spawn(exchange_reader(ctx.clone(), config.clone(), rx));
+        tx
+    });
     let mut session: Option<Session> = None;
     let mut deferred = std::collections::VecDeque::new();
     loop {
@@ -774,7 +781,13 @@ async fn run_body_fetcher(
                 let _ = complete.send(result.map_err(|error| error.to_string()));
                 continue;
             }
-            PriorityFetchCmd::Body(first) => first,
+            PriorityFetchCmd::Body(first) => {
+                if let Some(tx) = &exchange {
+                    let _ = tx.send(first);
+                    continue;
+                }
+                first
+            }
         };
         // Coalesce every request already queued (plus a brief window for the
         // rest of a thread's messages to land) into ONE batch, so opening a
@@ -790,21 +803,6 @@ async fn run_body_fetcher(
         }
         let mut seen = std::collections::HashSet::new();
         ids.retain(|id| seen.insert(*id));
-
-        if config.is_most_bridge() {
-            // The authenticated local body API validates the IMAP location.
-            // It has no dependency on a second IMAP connection or a file transfer.
-            use futures::StreamExt;
-            let (ctx, config) = (&ctx, &config);
-            futures::stream::iter(ids).for_each_concurrent(2, |id| async move {
-                if let Err(error) = fetch_exchange_body(ctx, config, id).await {
-                    tracing::warn!(account_id, message_id = id, %error, "Exchange body unavailable");
-                    record_content_failure(ctx, id, &error).await;
-                    reset_bodies_none(ctx, std::iter::once(id)).await;
-                }
-            }).await;
-            continue;
-        }
 
         // Try the reused session first; if it's gone stale (servers close idle
         // connections), the fetch fails, so drop it and retry once on a fresh
@@ -3917,6 +3915,10 @@ async fn run_backfill_pool(
     mut rx: mpsc::UnboundedReceiver<()>,
 ) {
     let account_id = config.id;
+    if config.is_most_bridge() {
+        warm_exchange(ctx, config, rx).await;
+        return;
+    }
     loop {
         if let Ok(None) =
             tokio::time::timeout(std::time::Duration::from_secs(CYCLE_SECS), rx.recv()).await
@@ -3952,8 +3954,8 @@ fn background_body_candidates(
 /// when concurrent moves/readers make it stale. Real transport failures abort;
 /// content failures keep durable retry deadlines instead of spinning.
 async fn drain_missing_bodies(ctx: &SyncCtx, config: &AccountConfig) -> Result<()> {
-    // Exchange reads text on demand via the local body API. Its IMAP
-    // BODYSTRUCTURE would require fetching whole messages.
+    // Exchange has its own text-only worker. Never fetch IMAP BODYSTRUCTURE
+    // from that adapter: it would require downloading whole messages.
     if config.is_most_bridge() {
         return Ok(());
     }
@@ -4757,6 +4759,9 @@ fn decode_selective_content(
         snippet,
     })
 }
+
+mod exchange_reader;
+use exchange_reader::{exchange_reader, warm_exchange};
 
 async fn fetch_exchange_body(ctx: &SyncCtx, config: &AccountConfig, message_id: i64) -> Result<()> {
     let account_id = config.id;

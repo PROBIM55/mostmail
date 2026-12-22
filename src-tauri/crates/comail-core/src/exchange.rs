@@ -31,22 +31,35 @@ async fn request(
         ("https://127.0.0.1:27994/body", 48, 32 * 1024 * 1024)
     };
     let failed = |_: reqwest::Error| CoreError::Network("Exchange content unavailable".into());
-    let ca = reqwest::Certificate::from_der(&crate::imap::bridge_ca()?).map_err(failed)?;
+    let der = crate::imap::bridge_ca()?;
     let password = credentials::load_async(account.id, Slot::Password).await?;
-    let client = reqwest::Client::builder()
-        .tls_built_in_root_certs(false)
-        .add_root_certificate(ca)
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(timeout))
-        .build()
-        .map_err(failed)?;
+    // Pool loopback connections, not passwords. A renewed CA replaces the
+    // entire pool; no certificate from the previous profile remains trusted.
+    static POOL: std::sync::Mutex<Option<(Vec<u8>, reqwest::Client)>> = std::sync::Mutex::new(None);
+    let client = {
+        let mut pool = POOL.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some((_, client)) = pool.as_ref().filter(|(key, _)| *key == der) {
+            client.clone()
+        } else {
+            let ca = reqwest::Certificate::from_der(&der).map_err(failed)?;
+            let client = reqwest::Client::builder()
+                .tls_built_in_root_certs(false)
+                .add_root_certificate(ca)
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(failed)?;
+            *pool = Some((der, client.clone()));
+            client
+        }
+    };
     let payload = serde_json::json!({
         "email": account.email, "folder": folder.imap_name, "validity": folder.uidvalidity,
         "uid": uid, "section": section,
     });
     let mut response = client
         .post(url)
+        .timeout(Duration::from_secs(timeout))
         .basic_auth(&account.username, Some(password))
         .header("content-type", "application/json")
         .body(serde_json::to_vec(&payload)?)

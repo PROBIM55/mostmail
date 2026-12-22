@@ -320,7 +320,15 @@ pub async fn save_attachment(
     state: State<'_, AppState>,
     attachment_id: i64,
     dest: String,
+    entry_id: Option<usize>,
 ) -> CmdResult<()> {
+    if let Some(entry) = entry_id {
+        return state
+            .core
+            .save_member(attachment_id, entry, dest)
+            .await
+            .map_err(err);
+    }
     state
         .core
         .save_attachment(attachment_id, dest)
@@ -339,7 +347,15 @@ pub async fn preview_attachment(
     state: State<'_, AppState>,
     attachment_id: i64,
     sheet_index: Option<usize>,
+    entry_id: Option<usize>,
 ) -> CmdResult<comail_core::preview::AttachmentPreview> {
+    if let Some(entry) = entry_id {
+        return state
+            .core
+            .preview_member(attachment_id, entry, sheet_index.unwrap_or(0))
+            .await
+            .map_err(err);
+    }
     state
         .core
         .preview_sheet(attachment_id, sheet_index.unwrap_or(0))
@@ -351,7 +367,16 @@ pub async fn preview_attachment(
 pub async fn preview_binary(
     state: State<'_, AppState>,
     attachment_id: i64,
+    entry_id: Option<usize>,
 ) -> CmdResult<tauri::ipc::Response> {
+    if let Some(entry) = entry_id {
+        return state
+            .core
+            .member_binary(attachment_id, entry)
+            .await
+            .map(tauri::ipc::Response::new)
+            .map_err(err);
+    }
     state
         .core
         .preview_binary(attachment_id)

@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Address, MessageDetail } from "../../ipc/types";
 import { addressName, formatSize, longTime, shortTime } from "../../lib/format";
-import { chatHtmlFragment, type chatContent } from "../../lib/chat";
+import { chatHtmlFragment, chatContent } from "../../lib/chat";
 import { useReaderBody, useChatHtml } from "../../queries/hooks";
 import { useUi } from "../../stores/ui";
 import { Avatar } from "../inbox/Avatar";
@@ -11,7 +11,7 @@ import { HtmlBody, MessageCard } from "./MessageCard";
 import { useNearViewport } from "./useNearViewport";
 
 type ChatContent = ReturnType<typeof chatContent>;
-export function ChatMessage({ message: m, content, parent, parentPreview, mine, mailboxEmail, focused, jump, reply, replyLocked }: {
+export function ChatMessage({ message, content: initialContent, parent, parentPreview, mine, mailboxEmail, focused, jump, reply, replyLocked }: {
   message: MessageDetail; content: ChatContent; parent?: MessageDetail; parentPreview?: string;
   mine: boolean; mailboxEmail: string; focused: boolean; jump: (id: number) => void;
   reply?: (mode: "reply" | "reply_all") => void;
@@ -22,11 +22,15 @@ export function ChatMessage({ message: m, content, parent, parentPreview, mine, 
   const [showImages, setShowImages] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [addressesOpen, setAddressesOpen] = useState(false);
-  const pending = m.bodyState === "none" || m.bodyState === "fetching";
-  const { ref, near } = useNearViewport(pending || !!m.htmlDeferred);
-  const pendingBody = useReaderBody(m, near && pending);
+  const missing = message.bodyState === "none" || message.bodyState === "fetching";
+  const { ref, near } = useNearViewport(missing || !!message.htmlDeferred);
+  const pendingBody = useReaderBody(message, (near || focused) && missing);
+  const fresh = missing && pendingBody.data?.bodyState === "cached" ? pendingBody.data : undefined;
+  const m = fresh ?? message;
+  const content = useMemo(() => fresh ? chatContent(fresh) : initialContent, [fresh, initialContent]);
+  const pending = missing && !fresh;
   const cached = useChatHtml(m, near && !pending && !!m.htmlDeferred);
-  const html = m.htmlBody ?? (pending ? pendingBody.data?.htmlBody : cached.data);
+  const html = m.htmlBody ?? cached.data;
   const rich = useMemo(() => chatHtmlFragment(html, mine), [html, mine]);
   const files = m.attachments.filter(a => !a.isInline);
   const name = (addr: Address) => addr.email.toLowerCase() === mailboxEmail ? t("thread:chat.me") : addressName(addr);
