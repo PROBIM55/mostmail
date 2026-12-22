@@ -274,7 +274,7 @@ pub fn bridge_ca() -> Result<Vec<u8>> {
 }
 
 fn connector_for(host: &str, port: u16) -> Result<TlsConnector> {
-    if host != "127.0.0.1" || port != 27993 {
+    if host != "127.0.0.1" || port != crate::models::EXCHANGE_IMAP_PORT {
         return Ok(tls_connector());
     }
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -411,7 +411,7 @@ async fn connect_inner(host: &str, port: u16, creds: ImapCredentials) -> Result<
     tracing::debug!(%host, "imap connect: authenticated");
     Ok(Session {
         inner: session,
-        local_bridge: host == "127.0.0.1" && port == 27993,
+        local_bridge: host == "127.0.0.1" && port == crate::models::EXCHANGE_IMAP_PORT,
         caps: None,
         reconcile_stamps: Default::default(),
     })

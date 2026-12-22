@@ -88,13 +88,17 @@ pub struct AccountConfig {
     pub smtp_port: u16,
 }
 
+/// Loopback ports of the bundled Windows Exchange helper (bridge/server.py).
+pub const EXCHANGE_IMAP_PORT: u16 = 27993;
+pub const EXCHANGE_SMTP_PORT: u16 = 27587;
+
 impl AccountConfig {
     /// The local corporate Exchange adapter saves Sent on the server itself.
     pub fn is_most_bridge(&self) -> bool {
         self.imap_host == "127.0.0.1"
-            && self.imap_port == 27993
+            && self.imap_port == EXCHANGE_IMAP_PORT
             && self.smtp_host == "127.0.0.1"
-            && self.smtp_port == 27587
+            && self.smtp_port == EXCHANGE_SMTP_PORT
             && self.username.starts_with("mostmail-")
     }
 }

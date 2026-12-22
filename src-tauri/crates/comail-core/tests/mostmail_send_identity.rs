@@ -1,5 +1,5 @@
 use comail_core::mime::{OutgoingMessage, build_message_with_id, parse_message};
-use comail_core::models::Address;
+use comail_core::models::{Address, EXCHANGE_IMAP_PORT, EXCHANGE_SMTP_PORT};
 
 #[tokio::test]
 async fn exchange_drafts_work_before_discovery_and_stay_account_scoped() {
@@ -9,10 +9,14 @@ async fn exchange_drafts_work_before_discovery_and_stay_account_scoped() {
         .await
         .unwrap();
     core.db.write(|conn| {
-        conn.execute_batch("INSERT INTO accounts
+        conn.execute("INSERT INTO accounts
             (id,email,provider,auth_kind,username,imap_host,imap_port,smtp_host,smtp_port,created_at)
-            VALUES (1,'first@example.com','imap','password','mostmail-first','127.0.0.1',17993,'127.0.0.1',17587,0),
-                   (2,'second@example.com','imap','password','mostmail-second','127.0.0.1',17993,'127.0.0.1',17587,0);")?;
+            VALUES (1,'first@example.com','imap','password','mostmail-11111111111111111111111111111111','127.0.0.1',?1,'127.0.0.1',?2,0),
+                   (2,'second@example.com','imap','password','mostmail-22222222222222222222222222222222','127.0.0.1',?1,'127.0.0.1',?2,0)",
+                   [EXCHANGE_IMAP_PORT, EXCHANGE_SMTP_PORT])?;
+        for id in [1, 2] {
+            assert!(comail_core::db::repo::accounts::get_config(conn, id)?.unwrap().is_most_bridge());
+        }
         Ok(())
     }).await.unwrap();
     for account_id in [1, 2, 1] {

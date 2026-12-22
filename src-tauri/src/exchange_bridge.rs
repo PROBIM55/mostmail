@@ -274,9 +274,9 @@ fn enroll(exe: PathBuf, setup: Setup) -> Result<(String, AddPasswordAccountArgs)
         username: format!("mostmail-{key}"),
         password: response.token.ok_or(fail)?,
         imap_host: "127.0.0.1".into(),
-        imap_port: 27993,
+        imap_port: comail_core::models::EXCHANGE_IMAP_PORT,
         smtp_host: "127.0.0.1".into(),
-        smtp_port: 27587,
+        smtp_port: comail_core::models::EXCHANGE_SMTP_PORT,
     };
     Ok((key, args))
 }
