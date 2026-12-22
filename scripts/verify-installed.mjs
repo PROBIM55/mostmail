@@ -1,6 +1,6 @@
 // Runs on a disposable Windows runner only. All mailbox data is synthetic.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
@@ -12,7 +12,10 @@ assert.equal(env.GITHUB_ACTIONS, "true");
 assert.equal(process.platform, "win32");
 assert.equal(process.argv[2], path.join(env.RUNNER_TEMP, "MostMail-installed", "comail.exe"));
 assert.ok(!fs.existsSync(path.join(env.APPDATA, "mostmail-desktop", "comail.db")));
-const profile = fs.mkdtempSync(path.join(env.RUNNER_TEMP, "mostmail-test-"));
+// Keep the default WebView2 data directory on the disposable runner. Its
+// Windows permissions are different from the Actions temporary directory.
+const exchange = path.join(env.LOCALAPPDATA, "MostMailDesktop", "Exchange");
+assert.ok(!fs.existsSync(exchange));
 
 async function until(label, fn, timeout = 45000) {
   const end = Date.now() + timeout;
@@ -35,18 +38,40 @@ try {
   ]));
   const port = 19198;
   app = spawn(process.argv[2], [], {
-    windowsHide: true, stdio: "ignore", env: {
-      ...env, LOCALAPPDATA: profile, REQUESTS_CA_BUNDLE: server.ca, NO_PROXY: "*",
-      WEBVIEW2_USER_DATA_FOLDER: path.join(profile, "webview"),
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-address=127.0.0.1 --remote-debugging-port=" + port,
+    windowsHide: true, stdio: ["ignore", "ignore", "inherit"], env: {
+      ...env, REQUESTS_CA_BUNDLE: server.ca, NO_PROXY: "*",
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--disable-gpu --remote-debugging-address=127.0.0.1 --remote-debugging-port=" + port,
     },
   });
+  let lastStatus;
   const page = await until("the installed WebView", async () => {
     assert.equal(app.exitCode, null, "MostMail exited before opening its window");
+    let status;
     try {
-      const tabs = await (await fetch("http://127.0.0.1:" + port + "/json/list")).json();
-      return tabs.find(tab => tab.type === "page" && new URL(tab.url).hostname === "tauri.localhost");
-    } catch { return false; }
+      const tabs = await (await fetch("http://127.0.0.1:" + port + "/json/list",
+        { signal: AbortSignal.timeout(2000) })).json();
+      const target = tabs.find(tab => ["page", "webview"].includes(tab.type) &&
+        /^https?:\/\/tauri\.localhost(?:\/|$)/.test(tab.url) &&
+        ["127.0.0.1", "localhost"].some(host =>
+          tab.webSocketDebuggerUrl?.startsWith("ws://" + host + ":" + port + "/devtools/")));
+      if (target) return target;
+      status = "Waiting for page, targets: " + tabs.map(t => {
+        const origin = URL.canParse(t.url) ? new URL(t.url).origin : "initializing";
+        return t.type + " " + origin;
+      }).join(",");
+    } catch (e) {
+      status = e.cause?.code ?? "Starting WebView2";
+    }
+    if (lastStatus !== status) console.log(status);
+    lastStatus = status;
+    return false;
+  }, 75000).catch(error => {
+    const powershell = path.join(env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+    execFileSync(powershell, ["-NoProfile", "-Command",
+      "Get-Process comail,msedgewebview2 -ErrorAction SilentlyContinue | Select-Object Name,MainWindowTitle,Responding,SessionId; exit 0"],
+      { stdio: "inherit", windowsHide: true });
+    console.log("Profile created:", fs.existsSync(path.join(env.APPDATA, "mostmail-desktop", "comail.db")));
+    throw error;
   });
   socket = new WebSocket(page.webSocketDebuggerUrl);
   await once(socket, "open");
@@ -73,7 +98,7 @@ try {
   const invoke = (cmd, args = {}) => evaluate(
     "window.__TAURI_INTERNALS__.invoke(" + JSON.stringify(cmd) + "," + JSON.stringify(args) + ")",
   );
-  await until("first run", () => evaluate("!!window.__TAURI_INTERNALS__ && document.body.innerText.includes('MostMail')"));
+  await until("first run", () => evaluate("!!window.__TAURI_INTERNALS__ && document.body?.innerText.includes('MostMail')"));
   assert.deepEqual(await invoke("list_accounts"), []);
   console.log("Clean profile and welcome screen OK");
 
@@ -128,7 +153,6 @@ try {
   await invoke("mostmail_notification_test");
   console.log("Close to tray and notification API OK");
   await invoke("remove_account", { accountId: accounts[1].id });
-  const exchange = path.join(profile, "MostMailDesktop", "Exchange");
   await until("cleanup of both mailbox caches", () =>
     !fs.readdirSync(exchange).some(name => /^[0-9a-f]{32}[.-]/.test(name)));
   console.log("Disconnected accounts and cache cleanup OK");

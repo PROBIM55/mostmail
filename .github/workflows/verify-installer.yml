@@ -76,6 +76,11 @@ jobs:
             throw "Wrong application version $version"
           }
           if (!(Test-Path -LiteralPath $helper -PathType Leaf)) { throw 'Missing Exchange helper' }
+          Write-Host "Installed MostMail $version"
+          foreach ($base in @($env:LOCALAPPDATA, ${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
+            Get-ChildItem -Path "$base\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe" -ErrorAction SilentlyContinue |
+              ForEach-Object { Write-Host "WebView2 runtime $($_.VersionInfo.ProductVersion)" }
+          }
           $env:FIXTURE_PYTHON = (Get-Command python.exe).Source
           $node = (Get-Command node.exe).Source
           # Python is used only for the test server. The installed client and
