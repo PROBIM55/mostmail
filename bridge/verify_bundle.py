@@ -11,6 +11,7 @@ import smtplib
 import ssl
 import threading
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 import requests
@@ -20,6 +21,8 @@ from wbxml import decode, encode, n
 
 class TestExchange(BaseHTTPRequestHandler):
     """Local synthetic ActiveSync endpoint, only folder and item discovery."""
+    include_mail = False
+
     def log_message(self, *args):
         pass
 
@@ -38,8 +41,20 @@ class TestExchange(BaseHTTPRequestHandler):
             if collection.text(0, 18) == "contacts":
                 changes = [n(0, 7, n(0, 13, text="contact1"),
                              n(0, 29, n(1, 27, text=login+"-contact@example.test")))]
-            reply = n(0, 5, n(0, 28, n(0, 15, n(0, 14, text="1"), n(0, 11, text="2"),
+            elif self.include_mail and collection.text(0, 18) == "inbox" and collection.text(0, 11) == "1":
+                changes = [n(0, 7, n(0, 13, text="message1"), n(0, 29, n(2, 21, text="0")))]
+            next_key = "1" if collection.text(0, 11) == "0" else "2"
+            reply = n(0, 5, n(0, 28, n(0, 15, n(0, 14, text="1"), n(0, 11, text=next_key),
                                              n(0, 22, *changes))))
+        elif self.include_mail and query["Cmd"] == ["ItemOperations"]:
+            kind = body.child(20, 6).child(20, 8).child(17, 5).text(17, 6)
+            content = f"Test message for {login}"
+            if kind == "4":
+                content = (f"From: sender@example.test\r\nTo: {login}@example.test\r\n"
+                           f"Subject: Test inbox {login}\r\nMessage-ID: <{login}@example.test>\r\n"
+                           f"Content-Type: text/plain; charset=utf-8\r\n\r\n{content}").encode()
+            reply = n(20, 5, n(20, 14, n(20, 6, n(20, 13, text="1"),
+                      n(20, 11, n(17, 10, n(17, 6, text=kind), n(17, 11, text=content))))))
         else:
             self.send_error(403)
             return
@@ -51,12 +66,9 @@ class TestExchange(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-def verify(exe, profile):
-    host = "127.0.0.1"
+@contextmanager
+def fixture(profile):
     root = Path(profile) / "MostMailDesktop" / "Exchange"
-    ca = str(root / "ca.pem")
-    env = dict(os.environ, LOCALAPPDATA=profile, REQUESTS_CA_BUNDLE=ca, NO_PROXY="*")
-    context = ssl.create_default_context(cafile=ca)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     # Only the disposable fixture key is used here.
     with tempfile.TemporaryDirectory(dir=profile) as tmp:
@@ -64,9 +76,22 @@ def verify(exe, profile):
         path.write_bytes(win32crypt.CryptUnprotectData((root/"server-key.dpapi").read_bytes(),
                                                        None, None, None, 0)[1])
         tls.load_cert_chain(root/"server.pem", path)
-    with ThreadingHTTPServer((host, 0), TestExchange) as server, requests.Session() as http:
+    with ThreadingHTTPServer(("127.0.0.1", 0), TestExchange) as server:
         server.socket = tls.wrap_socket(server.socket, server_side=True)
         threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+
+
+def verify(exe, profile):
+    host = "127.0.0.1"
+    root = Path(profile) / "MostMailDesktop" / "Exchange"
+    ca = str(root / "ca.pem")
+    env = dict(os.environ, LOCALAPPDATA=profile, REQUESTS_CA_BUNDLE=ca, NO_PROXY="*")
+    context = ssl.create_default_context(cafile=ca)
+    with fixture(profile) as server, requests.Session() as http:
         http.trust_env = False
         http.verify = ca
         url = "https://127.0.0.1:27994/"
@@ -124,12 +149,20 @@ def verify(exe, profile):
                 process.kill()
                 process.wait()
                 raise
-            finally:
-                server.shutdown()
         assert process.returncode == 0
 
 
 with tempfile.TemporaryDirectory() as profile:
+    if sys.argv[1:] == ["--fixture"]:
+        # Generate a separate ephemeral certificate for the mock mail server.
+        os.environ["LOCALAPPDATA"] = profile
+        import profiles
+        profiles.initialize()
+        TestExchange.include_mail = True
+        with fixture(profile) as server:
+            print(json.dumps({"port": server.server_port, "ca": str(profiles.ROOT / "ca.pem")}), flush=True)
+            sys.stdin.buffer.read(1)
+        raise SystemExit(0)
     child = subprocess.run([str(Path(sys.argv[1]).resolve()),'check'],capture_output=True,
         env=dict(os.environ,LOCALAPPDATA=profile),timeout=75)
     if child.returncode or child.stdout.strip()!=b'ready':

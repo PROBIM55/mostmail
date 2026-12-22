@@ -1,0 +1,91 @@
+name: Verify Windows installer
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: Successful Windows installer workflow run for a release tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  install:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Verify the tagged build and retrieve the exact installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_ID: ${{ inputs.build_id }}
+        run: |
+          if ($env:BUILD_ID -notmatch '^\d+$') { throw 'Invalid build id' }
+          $repo = $env:GITHUB_REPOSITORY
+          $run = gh api "repos/$repo/actions/runs/$env:BUILD_ID" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $run.path -ne '.github/workflows/release.yml' -or
+              $run.conclusion -ne 'success' -or $run.event -ne 'workflow_dispatch' -or
+              $run.head_repository.full_name -ne $repo -or
+              $run.head_branch -notmatch '^mostmail-v(\d+\.\d+\.\d+)(-preview\.\d+)?$') {
+            throw 'Expected a successful installer build of a release tag in this repository'
+          }
+          $version = $Matches[1]
+          $sha = gh api "repos/$repo/commits/refs/tags/$($run.head_branch)" --jq .sha
+          if ($LASTEXITCODE -or $sha -ne $run.head_sha) { throw 'Tag mismatch' }
+          $ci = gh run list -R $repo --workflow ci.yml --event push --branch main --commit $sha --json conclusion --jq '.[].conclusion'
+          if ($LASTEXITCODE -or @($ci) -notcontains 'success') { throw 'No successful CI run on this commit' }
+          $dir = Join-Path $env:RUNNER_TEMP 'installer'
+          gh run download $env:BUILD_ID -R $repo -n mostmail-windows-x64 -D $dir
+          if ($LASTEXITCODE) { throw 'Artifact download failed' }
+          $file = Get-Item -LiteralPath "$dir/MostMail_${version}_x64-setup.exe"
+          $hash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content -LiteralPath ($file.FullName + '.sha256') -Raw).Trim() -cne "$hash  $($file.Name)") {
+            throw 'Installer checksum mismatch'
+          }
+          Write-Host "Testing $sha / $($file.Name) / SHA256 $hash"
+          "PACKAGE_VERSION=$version" | Out-File $env:GITHUB_ENV -Append
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Prepare the synthetic mail server
+        run: python -m pip install "requests>=2.32,<3" "pywin32>=311" "cryptography>=46,<50"
+      - name: Install, start, test two mailboxes and uninstall on a disposable runner
+        shell: pwsh
+        env:
+          TEST_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP "installer/MostMail_$($env:PACKAGE_VERSION)_x64-setup.exe"
+          $root = Join-Path $env:RUNNER_TEMP 'MostMail-installed'
+          $app = Join-Path $root 'comail.exe'
+          $helper = Join-Path $root 'resources/exchange/MostMailExchange/MostMailExchange.exe'
+          if (Test-Path -LiteralPath $root) { throw 'Expected a clean runner' }
+          $installer = Start-Process -FilePath $setup -ArgumentList "/S /D=$root" -Wait -PassThru -WindowStyle Hidden
+          if ($installer.ExitCode) { throw "Installer failed with $($installer.ExitCode)" }
+          $version = (Get-Item -LiteralPath $app).VersionInfo.FileVersion
+          if ($version -ne $env:PACKAGE_VERSION -and $version -ne "$($env:PACKAGE_VERSION).0") {
+            throw "Wrong application version $version"
+          }
+          if (!(Test-Path -LiteralPath $helper -PathType Leaf)) { throw 'Missing Exchange helper' }
+          $env:FIXTURE_PYTHON = (Get-Command python.exe).Source
+          $node = (Get-Command node.exe).Source
+          # Python is used only for the test server. The installed client and
+          # its bundled helper must work with just Windows on their PATH.
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          & $node scripts/verify-installed.mjs $app
+          if ($LASTEXITCODE) { throw 'Installed client test failed' }
+          $uninstaller = Join-Path $root 'uninstall.exe'
+          $process = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
+          if ($process.ExitCode) { throw "Uninstaller failed with $($process.ExitCode)" }
+          for ($i=0; $i -lt 30 -and ((Test-Path $app) -or (Test-Path $helper)); $i++) { Start-Sleep 1 }
+          if ((Test-Path $app) -or (Test-Path $helper)) { throw 'Application files remain after uninstall' }
+          Write-Host "MostMail $version successfully installed, tested and uninstalled"
