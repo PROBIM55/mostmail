@@ -430,7 +430,8 @@ export function buildCommandContext(targetsOverride?: number[]): CommandCtx {
       // whole thread is ours).
       const focused =
         state.focusedMessageId != null
-          ? msgs.find((m) => m.id === state.focusedMessageId)
+          ? msgs.find((m) => m.id === state.focusedMessageId) ??
+            detail.linkedMessages?.find(m=>m.id===state.focusedMessageId)
           : undefined;
       const replyTo: MessageDetail | undefined =
         focused ??

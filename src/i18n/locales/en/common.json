@@ -1,4 +1,18 @@
 {
+  "cloud": {
+    "attach": "Attach from Nextcloud",
+    "save": "Save to Nextcloud",
+    "copy": "Save email to Nextcloud",
+    "copyHelp": "Save the selected email as plain text. Save attachments separately",
+    "saved": "Email copy saved",
+    "talk": "Video calls in Talk",
+    "files": "Files",
+    "invite": "Meeting link from Talk",
+    "insert": "Insert link in email",
+    "wrongServer": "Use a Talk meeting link from the selected server",
+    "failed": "Check Nextcloud access and whether the message text is available",
+    "hint": "The Nextcloud desktop app syncs this folder. Calls and files open in your browser. Emails and invitations are never sent automatically"
+  },
   "minimum": "min {{value}}",
   "mostmail":{"connectionWarning":"Sync issue: {{account}}. Saved mail remains available.","bodyWarning":"Some messages in {{account}} are taking longer to open. Inbox sync is active."},
   "permanentDelete": {

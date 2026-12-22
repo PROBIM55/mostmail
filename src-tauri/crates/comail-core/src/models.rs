@@ -175,6 +175,8 @@ pub struct AttachmentMeta {
     pub mime_type: Option<String>,
     pub size: Option<i64>,
     pub is_inline: bool,
+    pub content_id: Option<String>,
+    pub cached: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

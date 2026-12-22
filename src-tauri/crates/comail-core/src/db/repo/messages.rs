@@ -899,6 +899,8 @@ fn attachment_meta_from_row(
         mime_type: row.get(first_col + 2)?,
         size: row.get(first_col + 3)?,
         is_inline: row.get::<_, i64>(first_col + 4)? != 0,
+        content_id: row.get(first_col + 5)?,
+        cached: row.get(first_col + 6)?,
     })
 }
 
@@ -915,7 +917,7 @@ pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
         .ok_or_else(|| CoreError::NotFound(format!("message {id}")))?;
 
     let mut astmt = conn.prepare(
-        "SELECT id, filename, mime_type, size, is_inline FROM attachments WHERE message_id = ?1",
+        "SELECT id, filename, mime_type, size, is_inline, content_id, coalesce(file_path,'')<>'' FROM attachments WHERE message_id = ?1",
     )?;
     let atts = astmt.query_map(params![id], |row| attachment_meta_from_row(row, 0))?;
     for a in atts {
@@ -925,42 +927,95 @@ pub fn detail(conn: &Connection, id: i64) -> Result<MessageDetail> {
 }
 
 pub fn list_for_thread(conn: &Connection, thread_id: i64) -> Result<Vec<MessageDetail>> {
-    thread_messages(conn, thread_id, FULL_HTML)
+    thread_messages(conn, "m.thread_id = ?1", thread_id, FULL_HTML)
 }
 
 /// The conversation starts with text, headers and attachment metadata. A card
 /// retrieves its own HTML when it becomes visible in the original-mail view.
 pub fn list_for_reader(conn: &Connection, thread_id: i64) -> Result<Vec<MessageDetail>> {
-    thread_messages(conn, thread_id, READER_HTML)
+    let ids = conn
+        .prepare_cached(include_str!("reader_links.sql"))?
+        .query_map([thread_id], |row| row.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    thread_messages(
+        conn,
+        "m.id IN (SELECT value FROM json_each(?1))",
+        serde_json::to_string(&ids)?,
+        READER_HTML,
+    )
+}
+
+#[cfg(test)]
+#[test]
+fn reader_follows_exact_replies_without_touching_folder_threads() {
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE folders(id INTEGER PRIMARY KEY,account_id INTEGER,role TEXT);
+        CREATE TABLE messages(id INTEGER PRIMARY KEY,account_id INTEGER,folder_id INTEGER,
+        thread_id INTEGER,message_id TEXT,reply_parent_mid TEXT,is_draft INTEGER);
+        CREATE VIEW visible_messages AS SELECT * FROM messages WHERE id<>9;
+        INSERT INTO folders VALUES(1,1,'inbox'),(2,1,'sent'),(3,1,'trash'),(4,2,'inbox'),(5,1,'spam');
+        INSERT INTO messages VALUES
+        (1,1,1,11,'a',NULL,0),(2,1,2,22,'b','a',0),(3,1,1,33,'c','b',0),
+        (4,1,1,44,'d','a',0),(5,1,3,55,'e','b',0),(6,2,4,66,'f','b',0),
+        (7,1,1,77,'g','a',1),(8,1,5,88,'h','c',0),(9,1,1,99,'i','a',0),
+        (10,1,2,22,'j',NULL,0),(11,1,1,111,'k','k2',0),(12,1,2,112,'k2','k',0);
+        ").unwrap();
+    let members = |thread: i64| {
+        let mut rows = db
+            .prepare(include_str!("reader_links.sql"))
+            .unwrap()
+            .query_map([thread], |r| r.get::<_, i64>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        rows.sort_unstable();
+        rows
+    };
+    assert_eq!(members(11), [1, 2, 3, 4]);
+    assert_eq!(members(33), [1, 2, 3, 4]);
+    assert_eq!(members(22), [1, 2, 3, 4, 10]);
+    assert_eq!(members(55), [5]);
+    assert_eq!(members(111), [11, 12]);
+    db.execute("INSERT INTO messages VALUES(13,1,1,113,'a',NULL,0)", [])
+        .unwrap();
+    assert_eq!(members(11), [1]);
+    assert_eq!(members(33), [2, 3]);
+    assert_eq!(
+        db.query_row("SELECT thread_id FROM messages WHERE id=2", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        22
+    );
 }
 
 fn thread_messages(
     conn: &Connection,
-    thread_id: i64,
+    filter: &str,
+    selection: impl rusqlite::ToSql,
     html_projection: &str,
 ) -> Result<Vec<MessageDetail>> {
     let sql = format!(
         "SELECT m.*, b.text_body, {html_projection}, {SEND_STATE_COLS}
          FROM visible_messages m LEFT JOIN message_bodies b ON b.message_id = m.id
-         WHERE m.thread_id = ?1
-         ORDER BY m.date ASC"
+         WHERE {filter}
+         ORDER BY m.date ASC, m.id ASC"
     );
-    let mut stmt = conn.prepare(&sql)?;
+    let mut stmt = conn.prepare_cached(&sql)?;
     let mut out = stmt
-        .query_map(params![thread_id], detail_from_row)?
+        .query_map(params![selection], detail_from_row)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if out.is_empty() {
         return Ok(out);
     }
 
-    let mut astmt = conn.prepare(
-        "SELECT a.message_id, a.id, a.filename, a.mime_type, a.size, a.is_inline
+    let mut astmt = conn.prepare_cached(&format!(
+        "SELECT a.message_id, a.id, a.filename, a.mime_type, a.size, a.is_inline, a.content_id, coalesce(a.file_path,'')<>''
          FROM attachments a JOIN visible_messages m ON m.id = a.message_id
-         WHERE m.thread_id = ?1",
-    )?;
+         WHERE {filter}",
+    ))?;
     let mut by_message: std::collections::HashMap<i64, Vec<AttachmentMeta>> =
         std::collections::HashMap::new();
-    let atts = astmt.query_map(params![thread_id], |row| {
+    let atts = astmt.query_map(params![selection], |row| {
         Ok((row.get::<_, i64>(0)?, attachment_meta_from_row(row, 1)?))
     })?;
     for a in atts {

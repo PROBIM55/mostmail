@@ -6,6 +6,7 @@ import { errorMessage } from "../../ipc/errors";
 import { deleteDrafts, performThreadAction } from "../../queries/actions";
 import { prefetchThread, useAccounts, useSettings, useThread } from "../../queries/hooks";
 import { MailboxBadge } from "../common/MailboxBadge";
+import { Nextcloud } from "../common/Nextcloud";
 import { useUi } from "../../stores/ui";
 
 import { MOD_LABEL, accountColor, accountShortName, addressName, longDate, longTime, relativeTime } from "../../lib/format";
@@ -182,11 +183,12 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
   const editingDraftId = useUi((s) => s.editingDraftId);
   const hiddenDraftId = inlineComposer ? editingDraftId : minimized?.draftId;
   const messages = useMemo(
-    () => (data?.messages ?? []).filter((m) => m.id !== hiddenDraftId),
+    () => [...(data?.messages ?? []), ...(data?.linkedMessages ?? [])]
+      .filter(m => m.id !== hiddenDraftId).sort((a,b)=>a.date-b.date || a.id-b.id),
     [data, hiddenDraftId],
   );
   const latestReplyTarget = useMemo(() => {
-    const recent = [...messages].reverse().filter(m => !m.isDraft);
+    const recent = [...messages].reverse().filter(m => !m.isDraft && m.sourceThreadId == null);
     return recent.find(m => !m.isOutgoing) ?? recent[0];
   }, [messages]);
   useEffect(() => {
@@ -204,8 +206,9 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
 
   // Auto mark read shortly after opening.
   const chat = chatView && messages.length > 1;
+  const myReplies = useMemo(() => messages.filter(m => m.isOutgoing && !m.isDraft), [messages]);
   const parents = useMemo(() => replyParents(chat ? messages : []), [chat, messages]);
-  const contents = useMemo(() => new Map(chat ? messages.map(m => [m.id, chatContent(m)] as const) : []), [chat, messages]);
+  const contents = useMemo(() => new Map(chat ? messages.map(m => [m.id, chatContent(m, parents.get(m.id))] as const) : []), [chat, messages, parents]);
 
   const unreadCount = data?.thread.unreadCount;
   const lastMessageAt = data?.thread.lastMessageAt;
@@ -256,7 +259,7 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
   // Where the on-open auto-scroll lands: the first unread message (start of
   // what's new), falling back to the newest one.
   if (initialUnread.current?.thread !== threadId) {
-    initialUnread.current = {thread: threadId, id: messages.find((m) => !m.isRead && !m.isDraft)?.id};
+    initialUnread.current = {thread: threadId, id: messages.find((m) => !m.isRead && !m.isDraft && m.sourceThreadId == null)?.id};
   }
   const anchorId = initialUnread.current.id ?? lastId;
   anchorIsFirstRef.current = anchorId === messages[0]?.id;
@@ -264,14 +267,14 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
   // clear which one is selected. Defaults (nothing hovered/navigated yet) to
   // the latest incoming message - matching the keyboard `compose` fallback - so
   // the highlight and the reply target never disagree.
-  const nonDraft = messages.filter((m) => !m.isDraft);
+  const nonDraft = messages.filter((m) => !m.isDraft && m.sourceThreadId == null);
   const defaultTargetId =
     [...nonDraft].reverse().find((m) => !m.isOutgoing)?.id ??
     nonDraft[nonDraft.length - 1]?.id ??
     null;
   const selectedId = focusedMessageId ?? defaultTargetId;
   // Same message the U shortcut targets, so button and key never disagree.
-  const unsubMsg = latestUnsubscribeMessage(messages);
+  const unsubMsg = latestUnsubscribeMessage(data.messages);
 
   // Seed a reply composer with the AI's proposed answer, targeting the same
   // message a manual reply would (the highlighted one), quote and recipients
@@ -383,6 +386,8 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
             <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-ink-muted">
               {messages.length <= 1 && identity && <MailboxBadge mailbox={identity} />}
               <span>{data.thread.accountEmail}</span>
+              {selectedId!=null && messages.some(m=>m.id===selectedId&&!m.isDraft) &&
+                <Nextcloud letter={messages.find(m=>m.id===selectedId)} />}
             </div>
             <h1 ref={titleRef} className="break-words text-[23px] leading-tight font-semibold tracking-tight text-ink">
               {data.thread.subject || t("thread:noSubject")}
@@ -431,6 +436,13 @@ export function ConversationScreen({ threadId }: { threadId: number }) {
             <button aria-pressed={chatView} onClick={()=>setChatView(true)}>{t("thread:chat.title")}</button>
             <button aria-pressed={!chatView} onClick={()=>setChatView(false)}>{t("thread:chat.letters")}</button>
           </div>
+          {myReplies.length>0 && <button type="button" className="mm-my-replies"
+            onClick={() => {
+              const index = myReplies.findIndex(m => m.id === focusedMessageId);
+              jumpTo(myReplies[index > 0 ? index-1 : myReplies.length-1].id);
+            }} title={t("thread:chat.myHint")}>
+            {t("thread:chat.myReplies", { total: myReplies.length })}
+          </button>}
           <select aria-label={t("thread:jumpMessage")} value=""
             onChange={(event) => jumpTo(Number(event.target.value))}>
             <option disabled value="">{t("thread:jumpMessage")}</option>

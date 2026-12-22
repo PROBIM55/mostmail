@@ -1,42 +1,47 @@
 import type { MessageDetail } from "../ipc/types";
 import { splitQuotedHtml, splitQuotedTail } from "./quotes";
 import { htmlToText } from "./richtext";
-import { stripSignature } from "./signatures";
 
-/** Keep structured content without an iframe for each plain mail or a second
- * copy of the quoted thread. Inline media stays behind the original button. */
-export function chatHtmlFragment(html: string | null | undefined, mine: boolean) {
-  if (!html || html.length > 1_500_000) return "";
-  const [part] = splitQuotedHtml(stripSignature(html));
-  const structured = /<(?:[ou]l|table(?![^>]*\brole\s*=\s*["']?presentation))\b/i.test(part);
-  const styled = /<(?:b|strong|i|em|u|h[1-6]|s|strike|del)\b|font-weight:\s*(bold|[6-9]00)|font-style:\s*italic|text-decoration(?:-line)?:\s*(?:underline|line-through)|background-color:/i.test(part);
-  if (!structured && !(mine && styled)) return "";
-  const fragment = part.replace(/<img\b[^>]*>/gi, "");
-  return fragment.replace(/<[^>]*>/g, "").trim() ? fragment : "";
+// A heading, signature or blockquote is not proof of a quote. Only collapse
+// an exact copy of the explicit parent's text, never an edited inline reply.
+const normalizeQuote = (value: string) => value.normalize("NFC")
+  .replace(/^[ \t]*>+[ \t]?/gm, "").replace(/\s+/g," ").trim();
+const envelope = /^(?:от|от кого|from)\s*:[^\n]*\n(?:[ \t]*(?:отправлено|кому|копия|дата|тема|sent|to|cc|date|subject)\s*:[^\n]*\n){2,5}/im;
+function repeated(tail: string, parent?: MessageDetail) {
+  const expected = normalizeQuote(parent?.textBody ?? "");
+  if (!expected) return false;
+  const text = tail.trim().replace(/^(?:[-_]{3,}[ \t]*\n)?(?:On [^\n]+ wrote:|[^\n]{1,180} написал(?:а)?[:：])\s*\n/i, "");
+  if (normalizeQuote(text) === expected) return true;
+  const header = envelope.exec(text);
+  return !!header && !text.slice(0,header.index).replace(/[-_\s]/g, "") &&
+    normalizeQuote(text.slice(header.index + header[0].length)) === expected;
 }
 
-// Require the second header on another line. A sentence that happens to start
-// with "From:" is not enough evidence to hide the rest of a message.
-const envelope = /^(?:от|от кого|from)\s*:[^\n]*\n(?:[^\n]*\n){0,4}\s*(?:отправлено|кому|дата|тема|sent|to|date|subject)\s*:/im;
-const signoff = /^(?:--[ \t]*|с уважением[,!.]?|best regards[,!.]?|kind regards[,!.]?)\s*$/im;
-
-export function chatContent(message: MessageDetail) {
-  const html = message.htmlBody || "";
-  const text = message.textBody?.trim() || (html && htmlToText(splitQuotedHtml(html)[0])) || message.snippet;
-  const normalized = text.replace(/\r\n?/g, "\n").replace(/\u00a0/g, " ").trim();
-  let [fresh, tail] = splitQuotedTail(normalized);
-  const header = envelope.exec(fresh);
-  if (header) {
-    fresh = fresh.slice(0, header.index).replace(/(?:^|\n)\s*[-_]{4,}\s*$/, "");
-    tail = normalized.slice(header.index);
+export function chatHtml(html: string | null | undefined, parent?: MessageDetail) {
+  if (!html || !/<img\b/i.test(html) && !html.replace(/<[^>]*>/g,"").replace(/&nbsp;|&#160;|\s|\u200b/g,"")) return { body:"", history:false };
+  if (parent?.textBody && html.length <= 1_500_000) {
+    const [part, tail] = splitQuotedHtml(html);
+    if (tail && !/<(?:img|table|a|video|audio)\b/i.test(tail) && repeated(htmlToText(tail),parent)) {
+      return { body:part, history:true };
+    }
   }
-  // Signature and quoted content remain accessible in the original email.
-  const signature = signoff.exec(fresh);
-  if (signature && signature.index > 0) fresh = fresh.slice(0, signature.index);
-  const embeddedImages = /\[cid:[^\]\s]+\]/i.test(fresh);
-  if (embeddedImages) fresh = fresh.replace(/\[cid:[^\]\s]+\]/gi, "");
-  fresh = fresh.trim().replace(/\n(?:[ \t]*\n){2,}/g, "\n\n");
-  return { text: fresh, history: Boolean(tail), embeddedImages, hasBody: Boolean(html || message.textBody || message.htmlDeferred) };
+  return { body:html, history:false };
+}
+
+export function chatContent(message: MessageDetail, parent?: MessageDetail) {
+  const html = message.htmlBody || "";
+  const text = message.textBody?.trim() || (html && htmlToText(html)) || message.snippet;
+  const normalized = text.replace(/\r\n?/g, "\n").trim();
+  let fresh = normalized;
+  if (parent?.textBody) {
+    const [lead, tail] = splitQuotedTail(normalized);
+    const header = envelope.exec(normalized);
+    if (tail && lead.trim() && repeated(tail,parent)) fresh = lead;
+    else if (header && normalized.slice(0,header.index).trim() && repeated(normalized.slice(header.index),parent))
+      fresh = normalized.slice(0,header.index).replace(/(?:^|\n)\s*[-_]{3,}\s*$/, "").trimEnd() || normalized;
+  }
+  const embeddedImages = /\[cid:[^\]\s]+\]/i.test(fresh) || /<img\b/i.test(html);
+  return { text: fresh, history: fresh !== normalized, embeddedImages, hasBody: Boolean(html || message.textBody || message.htmlDeferred) };
 }
 
 export function replyParents(messages: MessageDetail[]) {

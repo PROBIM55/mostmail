@@ -12,6 +12,7 @@ import { useUi } from "../../stores/ui";
 import { Button, IconButton } from "../ui/Button";
 import { SyncControl } from "./SyncControl";
 import { UpdateControl } from "./UpdateControl";
+import { Nextcloud } from "./Nextcloud";
 
 export function TopBar() {
   const { t } = useTranslation();
@@ -93,6 +94,7 @@ export function TopBar() {
       )}
 
       <UpdateControl />
+      <Nextcloud />
       <SyncControl
         syncing={syncing}
         statusLabel={t("common:topbar.checkingMail")}

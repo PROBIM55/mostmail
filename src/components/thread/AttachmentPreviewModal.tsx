@@ -5,6 +5,8 @@ import { errorMessage } from "../../ipc/errors";
 import { MOCK_MODE } from "../../ipc/mock";
 import type { ArchiveMember, AttachmentMeta, AttachmentPreview } from "../../ipc/types";
 import { ArchiveViewer } from "./viewer/ArchiveViewer";
+import { Nextcloud } from "../common/Nextcloud";
+import { cloudDestination } from "../../lib/nextcloud";
 import { fileKind, type FileKind } from "../../lib/fileKind";
 import { addressName, formatSize, longTime } from "../../lib/format";
 import { useAttachmentPreview } from "../../queries/hooks";
@@ -99,14 +101,14 @@ function Viewer({ state }: { state: AttachmentViewerState }) {
     }
   };
 
-  const download = async () => {
+  const download = async (folder?:string) => {
     if (MOCK_MODE) {
       pushToast({ kind: "info", message: t("thread:attachment.savedMock", { name }) });
       return;
     }
     try {
       const { save } = await import("@tauri-apps/plugin-dialog");
-      const dest = await save({ defaultPath: saveName });
+      const dest = await save({ defaultPath: folder ? cloudDestination(folder,saveName) : saveName });
       if (!dest) return; // user cancelled
       await call("save_attachment", { attachmentId: attachment.id, dest, entryId: member?.id });
       pushToast({ kind: "info", message: t("thread:attachment.preview.downloaded", { name: saveName }) });
@@ -185,6 +187,7 @@ function Viewer({ state }: { state: AttachmentViewerState }) {
           )}
 
           <div className="flex items-center gap-1">
+            <Nextcloud download={path=>void download(path)} />
             <IconButton icon="info" label={t("thread:attachment.preview.details")} shortcut="I" active={info} onClick={toggleInfo} />
             {!member && <IconButton icon="external" label={t("thread:attachment.preview.openExternally")} shortcut="O" onClick={() => void openExternally()} />}
             <button type="button" className="co-viewer-action is-primary ml-1" onClick={() => void download()} title={`${t("thread:attachment.preview.download")} (⌘S)`}>

@@ -1,6 +1,18 @@
 {
   "newMessages": "New messages",
   "chat": {
+    "linked": "Linked email",
+    "linkedHint": "From a different thread. Archiving or deleting this thread leaves this email in place",
+    "myReplies": "Mine · {{total}}",
+    "myHint": "Jump to my reply. Click again for the previous one",
+    "showCopy": "Show duplicate of previous message",
+    "foldCopy": "Hide duplicate",
+    "allImages": "Images · {{total}}",
+    "zoomImage": "Enlarge image",
+    "closeImage": "Close image",
+    "viewImage": "Open image",
+    "imageLoading": "Loading image…",
+    "retryImage": "Load again",
     "images":"View embedded images",
     "title":"Chat","letters":"Emails","view":"Conversation view","me":"You","addresses":"Recipients",
     "replyTo":"Reply to · {{name}}","goParent":"Go to original message","backReply":"Back to reply",

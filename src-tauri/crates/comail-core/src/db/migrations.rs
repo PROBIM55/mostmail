@@ -40,6 +40,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/036_rescan_skipped_headers.sql"),
     include_str!("migrations/037_conversation_headers.sql"),
     include_str!("migrations/038_address_books.sql"),
+    include_str!("migrations/039_reader_replies.sql"),
 ];
 
 pub fn run(conn: &mut Connection) -> Result<()> {

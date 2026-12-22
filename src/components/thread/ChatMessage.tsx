@@ -2,7 +2,8 @@ import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Address, MessageDetail } from "../../ipc/types";
 import { addressName, formatSize, longTime, shortTime } from "../../lib/format";
-import { chatHtmlFragment, chatContent } from "../../lib/chat";
+import { chatHtml, chatContent } from "../../lib/chat";
+import { plainWithImages, raster } from "../../lib/embeddedImages";
 import { useReaderBody, useChatHtml } from "../../queries/hooks";
 import { useUi } from "../../stores/ui";
 import { Avatar } from "../inbox/Avatar";
@@ -19,33 +20,33 @@ export function ChatMessage({ message, content: initialContent, parent, parentPr
 }) {
   const { t } = useTranslation();
   const [original, setOriginal] = useState(false);
-  const [showImages, setShowImages] = useState(false);
-  const [expanded, setExpanded] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
   const [addressesOpen, setAddressesOpen] = useState(false);
   const missing = message.bodyState === "none" || message.bodyState === "fetching";
   const { ref, near } = useNearViewport(missing || !!message.htmlDeferred);
   const pendingBody = useReaderBody(message, (near || focused) && missing);
   const fresh = missing && pendingBody.data?.bodyState === "cached" ? pendingBody.data : undefined;
   const m = fresh ?? message;
-  const content = useMemo(() => fresh ? chatContent(fresh) : initialContent, [fresh, initialContent]);
+  const content = useMemo(() => fresh ? chatContent(fresh,parent) : initialContent, [fresh, initialContent, parent]);
   const pending = missing && !fresh;
   const cached = useChatHtml(m, near && !pending && !!m.htmlDeferred);
   const html = m.htmlBody ?? cached.data;
-  const rich = useMemo(() => chatHtmlFragment(html, mine), [html, mine]);
+  const fragment = useMemo(() => chatHtml(html, parent), [html,parent]);
+  const text = showHistory && content.history ? m.textBody ?? content.text : content.text;
+  const rich = (showHistory ? html : fragment.body) || plainWithImages(text,m.attachments);
+  const history = html ? fragment.history : content.history;
+  const images = m.attachments.filter(a=>a.isInline && raster.test(a.mimeType??""));
   const files = m.attachments.filter(a => !a.isInline);
   const name = (addr: Address) => addr.email.toLowerCase() === mailboxEmail ? t("thread:chat.me") : addressName(addr);
-  const previewLines = content.text.slice(0,620).split("\n");
-  let nonempty = 0;
-  const cut = previewLines.findIndex(line => line.trim() && ++nonempty > 8);
-  const preview = (cut < 0 ? previewLines : previewLines.slice(0,cut)).join("\n").trimEnd();
-  const long = preview.length < content.text.length;
-  const excerpt = long && !expanded ? preview + "…" : content.text;
   return <article className={'mm-chat-line ' + (mine ? 'mm-mine' : 'mm-theirs')} data-chat-id={m.id}
     aria-label={name(m.from)} data-selected={focused || undefined}>
     {!mine && <Avatar address={m.from} size={30} />}
     <div className={rich ? "mm-chat-bubble mm-chat-formatted" : "mm-chat-bubble"} ref={ref}>
       <header className="mm-chat-meta">
         <strong title={m.from.email}>{mine ? t("thread:chat.me") : addressName(m.from)}</strong>
+        {message.sourceThreadId != null && <span className="text-xs text-ink-muted" title={t("thread:chat.linkedHint")}>
+          {t("thread:chat.linked")}
+        </span>}
         <time dateTime={new Date(m.date).toISOString()} title={longTime(m.date)}>
           {shortTime(m.date)}
         </time>
@@ -62,10 +63,13 @@ export function ChatMessage({ message, content: initialContent, parent, parentPr
         <strong>↩ {t("thread:chat.replyTo", {name:name(parent.from)})}</strong>
         <span>{parentPreview || t("thread:chat.original")}</span>
       </button> : (m.replyParentMid || m.draftParentId) && <div className="mm-parent-missing">↩ {t("thread:chat.missing")}</div>}
-      {rich ? <div className="mm-rich-fragment"><HtmlBody html={rich} messageId={m.id} /></div> :
-        <div className="mm-chat-text">{excerpt || (content.hasBody ? t(content.history ? "thread:chat.quoteOnly" : "thread:chat.rich") : pending ? t("thread:loadingMessage") : "")}</div>}
-      {!rich && long && <button className="mm-read-more" onClick={()=>setExpanded(!expanded)}>{t(expanded ? "thread:chat.less" : "thread:chat.more")}</button>}
-      {(content.embeddedImages || m.htmlDeferred && m.attachments.some(a => a.isInline && a.mimeType?.startsWith("image/"))) && !original && <button className="mm-chat-media" onClick={()=>{setShowImages(true);setOriginal(true);}}><Icon name="paperclip" size={13}/>{t("thread:chat.images")}</button>}
+      {rich ? <div className="mm-rich-fragment"><HtmlBody html={rich} messageId={m.id} files={m.attachments} complete /></div> :
+        <div className="mm-chat-text">{text || (pending ? t("thread:loadingMessage") : content.hasBody ? t("thread:chat.rich") : "")}</div>}
+      {history && <button className="mm-read-more" aria-expanded={showHistory} onClick={()=>setShowHistory(v=>!v)}>
+        {t(showHistory ? "thread:chat.foldCopy" : "thread:chat.showCopy")}</button>}
+      {images.length>0 && <button className="mm-chat-media" onClick={()=>useUi.getState().set({
+        attachmentPreview:{items:images,index:0,from:m.from,date:m.date,subject:m.subject}})}>
+        <Icon name="paperclip" size={13}/>{t("thread:chat.allImages",{total:images.length})}</button>}
       {files.length > 0 && <div className="mm-chat-files">{files.map((file,index)=>
         <button key={file.id} onClick={()=>useUi.getState().set({attachmentPreview:{items:files,index,from:m.from,date:m.date,subject:m.subject}})}>
           <Icon name="paperclip" size={13}/>{file.filename || t("thread:attachment.fallbackName")}
@@ -76,7 +80,7 @@ export function ChatMessage({ message, content: initialContent, parent, parentPr
         {reply && <button disabled={replyLocked} onClick={()=>reply("reply_all")}>{t("compose:modeTitles.reply_all")}</button>}
         <button className="mm-open-original" aria-expanded={original} onClick={()=>setOriginal(!original)}>{t(original ? "thread:chat.closeOriginal" : "thread:chat.original")}</button>
       </footer>
-      {original && <MessageCard message={m} showImages={showImages} expanded focused={false} onToggle={()=>setOriginal(false)} />}
+      {original && <MessageCard message={m} expanded focused={false} onToggle={()=>setOriginal(false)} />}
     </div>
   </article>;
 }

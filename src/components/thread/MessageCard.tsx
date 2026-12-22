@@ -12,8 +12,6 @@ import { addressName, formatSize, longTime, relativeTime } from "../../lib/forma
 import { adaptDocumentForDarkMode, fixInvisibleText } from "../../lib/emailDark";
 import {
   splitQuotedHtml,
-  splitQuotedTail,
-  stripQuoteMarkers,
   trimTrailingEmptyHtml,
 } from "../../lib/quotes";
 import { InviteCard } from "../calendar/InviteCard";
@@ -24,6 +22,9 @@ import { Icon } from "../ui/Icon";
 import { Button, IconButton } from "../ui/Button";
 import { Avatar } from "../inbox/Avatar";
 import { useNearViewport } from "./useNearViewport";
+import { mountInlineMedia } from "./inlineMedia";
+import { plainWithImages } from "../../lib/embeddedImages";
+import { chatHtml } from "../../lib/chat";
 
 /** Clean, vertically-centered three-dot glyph for the "show trimmed content"
  *  toggle (the raw "⋯" character renders as a cramped, off-center box). */
@@ -473,8 +474,7 @@ function PaperclipIcon({ className = "" }: { className?: string }) {
 }
 
 function MessageBody({ message, showImages }: { message: MessageDetail; showImages: boolean }) {
-  const { t } = useTranslation();
-  const [loadImages, setLoadImages] = useState(showImages);
+  const loadImages = showImages;
   const missing = message.bodyState === "none" || message.bodyState === "fetching";
   const needsBody = missing || Boolean(message.htmlDeferred) || loadImages;
   const { ref, near } = useNearViewport(needsBody);
@@ -483,8 +483,6 @@ function MessageBody({ message, showImages }: { message: MessageDetail; showImag
   const body = resolved ?? message;
   return (
     <div ref={ref}>
-      {!loadImages && body.attachments.some(a => a.isInline && a.mimeType?.startsWith("image/")) &&
-        <button className="mm-chat-media" onClick={() => setLoadImages(true)}>{t("thread:chat.images")}</button>}
       <RenderedMessageBody
         message={body}
         waiting={needsBody && !resolved && !isError && !message.textBody}
@@ -494,17 +492,13 @@ function MessageBody({ message, showImages }: { message: MessageDetail; showImag
 }
 
 function RenderedMessageBody({ message, waiting }: { message: MessageDetail; waiting: boolean }) {
-  const { t } = useTranslation();
-  const [showQuoted, setShowQuoted] = useState(false);
-  const [visible, quoted] = useMemo(
-    () => splitQuotedTail(message.textBody ?? message.snippet),
-    [message.textBody, message.snippet],
-  );
+  const visible = message.textBody || message.snippet;
   if (waiting) {
     return <BodySkeleton snippet={message.snippet} />;
   }
-  if (message.htmlBody) {
-    return <HtmlBody html={message.htmlBody} messageId={message.id} />;
+  const html = chatHtml(message.htmlBody).body || plainWithImages(visible, message.attachments);
+  if (html) {
+    return <HtmlBody html={html} messageId={message.id} files={message.attachments} complete />;
   }
   // (plaintext path below)
   return (
@@ -513,32 +507,6 @@ function RenderedMessageBody({ message, waiting }: { message: MessageDetail; wai
         <pre className="max-w-[90ch] font-sans text-md leading-[1.6] whitespace-pre-wrap text-ink">
           {visible}
         </pre>
-      )}
-      {quoted && (
-        <div className={visible ? "mt-3" : ""}>
-          {!showQuoted ? (
-            <button
-              className="inline-flex h-5 items-center rounded-control border border-hairline bg-bg2 px-2 text-ink-faint transition-colors hover:border-accent/40 hover:text-ink"
-              title={t("compose:showQuoted")}
-              aria-label={t("compose:showQuoted")}
-              onClick={() => setShowQuoted(true)}
-            >
-              <DotsIcon />
-            </button>
-          ) : (
-            <div className="co-fade-in border-l-2 border-hairline-strong pl-3">
-              <button
-                className="mb-1 text-xs text-ink-faint hover:text-ink"
-                onClick={() => setShowQuoted(false)}
-              >
-                {t("compose:hideQuoted")}
-              </button>
-              <pre className="max-w-[90ch] font-sans text-base leading-[1.6] whitespace-pre-wrap text-ink-faint">
-                {stripQuoteMarkers(quoted)}
-              </pre>
-            </div>
-          )}
-        </div>
       )}
     </div>
   );
@@ -565,10 +533,14 @@ function BodySkeleton({ snippet }: { snippet?: string | null }) {
 /** Sanitized HTML rendered inside a sandboxed iframe with theme-matched CSS.
  *  The trailing quoted/forwarded reply is collapsed behind a "⋯" toggle so a
  *  message shows just its new content, matching the plaintext path. */
-export function HtmlBody({ html: fullHtml, messageId }: { html: string; messageId: number }) {
+export function HtmlBody({ html: fullHtml, messageId, files = [], complete = false }: {
+  html: string; messageId: number; files?: AttachmentMeta[]; complete?: boolean;
+}) {
   const { t } = useTranslation();
+  const [zoomed,setZoomed] = useState<string|null>(null);
+  const cleanupImages = useRef<(() => void) | undefined>(undefined);
   const [showQuoted, setShowQuoted] = useState(false);
-  const [visibleHtml, quotedHtml] = useMemo(() => splitQuotedHtml(fullHtml), [fullHtml]);
+  const [visibleHtml, quotedHtml] = useMemo(() => complete ? [fullHtml,null] as const : splitQuotedHtml(fullHtml), [fullHtml,complete]);
   const html = showQuoted || !quotedHtml ? fullHtml : visibleHtml;
   // null = not measured yet; the skeleton keeps the space until then.
   const [height, setHeight] = useState<number | null>(null);
@@ -718,6 +690,8 @@ export function HtmlBody({ html: fullHtml, messageId }: { html: string; messageI
   const onLoad = () => {
     const doc = iframeRef.current?.contentDocument;
     if (!doc?.body) return;
+    cleanupImages.current?.();
+    cleanupImages.current=mountInlineMedia(doc,files,()=>{fitWidth();measure();},setZoomed);
     // Fresh document (srcDoc/theme change) starts unzoomed.
     zoomRef.current = 1;
     // Blend the email into the dark theme now that its CSS has resolved. On the
@@ -807,7 +781,7 @@ export function HtmlBody({ html: fullHtml, messageId }: { html: string; messageI
     );
   };
 
-  useEffect(() => () => observerRef.current?.disconnect(), []);
+  useEffect(() => () => {observerRef.current?.disconnect();cleanupImages.current?.();}, []);
 
   // macOS WKWebView discards the sandboxed iframe's rasterized backing store
   // while the app is hidden (Cmd+H) or fully occluded; on reactivation the
@@ -913,6 +887,12 @@ export function HtmlBody({ html: fullHtml, messageId }: { html: string; messageI
         style={{ height: height ?? "100%", transition: "height 140ms ease-out" }}
         title={t("thread:messageBodyTitle")}
       />
+      {zoomed && <dialog className="mm-image-dialog" ref={node=>{if(node && !node.open)node.showModal()}}
+        onKeyDown={e=>e.stopPropagation()}
+        onClose={()=>setZoomed(null)} onClick={e=>{if(e.target===e.currentTarget)e.currentTarget.close()}}>
+        <button type="button" onClick={()=>setZoomed(null)} aria-label={t("thread:chat.closeImage")}>×</button>
+        <img src={zoomed} alt={t("thread:chat.viewImage")} onClick={e=>e.currentTarget.classList.toggle("actual-size")}/>
+      </dialog>}
       {quotedHtml &&
         (!showQuoted ? (
           <button

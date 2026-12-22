@@ -2,6 +2,7 @@ mod apple_intents;
 mod commands;
 mod events;
 mod exchange_bridge;
+mod nextcloud;
 mod notifications;
 mod updates;
 
@@ -391,6 +392,8 @@ pub fn run() {
             commands::get_thread,
             commands::get_body,
             commands::chat_html,
+            nextcloud::nextcloud_roots,
+            nextcloud::nextcloud_letter,
             commands::thread_unsubscribe_message,
             commands::unsubscribe_message,
             commands::get_attachment,

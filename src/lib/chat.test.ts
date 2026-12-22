@@ -1,18 +1,22 @@
 import { describe, expect, it } from "vitest";
 import type { MessageDetail } from "../ipc/types";
-import { chatContent, chatHtmlFragment, replyParents } from "./chat";
+import { chatContent, chatHtml, replyParents } from "./chat";
 
 const message = (id: number, extras: Partial<MessageDetail> = {}) =>
   ({id,accountId:1,internetMessageId:String(id),snippet:"",...extras}) as MessageDetail;
 
 describe("chat view", () => {
-  it("shows only the new formatted reply and defers inline images", () => {
+  it("does not let a blank HTML part hide plain text",()=>{
+    expect(chatHtml("<p> &nbsp;<br></p>").body).toBe("");
+  });
+  it("keeps layout, embedded screenshots, links and manually quoted content", () => {
     const table = '<table><tr><td colspan="2">Смета</td></tr></table>';
-    expect(chatHtmlFragment(table + '<img src="cid:test"><blockquote>old</blockquote>', true)).toBe(table);
-    expect(chatHtmlFragment(table, false)).toBe(table);
-    expect(chatHtmlFragment("<p>Текст</p><blockquote>" + table + "</blockquote>", true)).toBe("");
-    expect(chatHtmlFragment('<table role="presentation"><tr><td>Layout</td></tr></table>', false)).toBe("");
-    expect(chatHtmlFragment("<b>Итог</b>", true)).toBe("<b>Итог</b>");
+    const body=table + '<img src="cid:test"><blockquote>old</blockquote>';
+    expect(chatHtml(body)).toEqual({body,history:false});
+    expect(chatHtml(body,message(1,{textBody:"edited"})).body).toBe(body);
+    expect(chatHtml(body,message(1,{textBody:"old"})).body).toContain("cid:test");
+    const forwarded='<b>Итог</b><blockquote>old<img src="cid:image"></blockquote>';
+    expect(chatHtml(forwarded,message(1,{textBody:"old"})).body).toBe(forwarded);
   });
   it("links both branches to their explicit parent, even when another reply is closer", () => {
     const messages = [message(1),message(2,{replyParentMid:"1"}),message(3,{replyParentMid:"1"}),message(4,{replyParentMid:"unavailable"})];
@@ -28,14 +32,19 @@ describe("chat view", () => {
   it("renders literal escapes and malformed entities from HTML mail", () => {
     expect(chatContent(message(1,{htmlBody:"<p>&amp;#x110000; &#x110000;</p>"})).text).toBe("&#x110000; \uFFFD");
   });
-  it("removes a complete Russian Outlook trail and signature from the chat only", () => {
+  it("folds only a verified quote preserving signatures and any additions", () => {
     const textBody="Согласовано.\r\n\r\nС уважением,\r\nОтдел\r\n___\r\nОт: Ирина\r\nОтправлено: 18 ноября\r\nКому: всем\r\nстарый текст";
-    expect(chatContent(message(1,{textBody}))).toEqual({text:"Согласовано.",history:true,hasBody:true,embeddedImages:false});
+    const parent=message(2,{textBody:"старый текст"});
+    expect(chatContent(message(1,{textBody})).text).toContain("старый текст");
+    expect(chatContent(message(1,{textBody}),parent)).toMatchObject({text:"Согласовано.\n\nС уважением,\nОтдел",history:true});
+    expect(chatContent(message(1,{textBody:textBody+"\nPS: Другая сумма"}),parent).text).toContain("Другая сумма");
+    expect(chatContent(message(1,{textBody:"Текст\n> старый текст"}),parent)).toMatchObject({text:"Текст",history:true});
+    expect(chatContent(message(1,{textBody:"Текст\n> 35 кг"}),parent).text).toContain("35 кг");
   });
   it("preserves authored inline answers and a lone header-like sentence", () => {
     expect(chatContent(message(1,{textBody:"От: 10 до 20\n> Вопрос\nМой ответ"})).text).toContain("Мой ответ");
   });
-  it("opens embedded screenshots through the original and hides CID placeholders", () => {
-    expect(chatContent(message(1,{textBody:"См. схему\n[cid:diagram@local]"}))).toMatchObject({text:"См. схему",embeddedImages:true});
+  it("keeps CID placeholders for replacement in place", () => {
+    expect(chatContent(message(1,{textBody:"См. схему\n[cid:diagram@local]"}))).toMatchObject({text:"См. схему\n[cid:diagram@local]",embeddedImages:true});
   });
 });

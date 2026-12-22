@@ -112,14 +112,18 @@ export function flattenThreads(data: { pages: ThreadPage[] } | undefined): Threa
 
 const THREAD_STALE_MS = 60_000;
 
-export function fetchThread(threadId: number) {
+export async function fetchThread(threadId: number) {
   const args = { threadId, reader: true };
-  if (!import.meta.env.DEV) return call("get_thread", args);
   const t0 = performance.now();
-  return call("get_thread", args).then((data) => {
+  const data = await call("get_thread", args);
+  if (import.meta.env.DEV) {
     performance.measure(`thread-data:${threadId}`, { start: t0, end: performance.now() });
-    return data;
-  });
+  }
+  // Dock replies in the open conversation. The native reply always uses
+  // the real message ID, and mailbox actions retain the original scope.
+  return { ...data, messages: data.messages.filter(m => m.threadId === threadId),
+    linkedMessages: data.messages.filter(m => m.threadId !== threadId && !m.isDraft && m.accountId === data.thread.accountId)
+      .map(m => ({ ...m, sourceThreadId: m.threadId, threadId })) };
 }
 
 export function useThread(threadId: number | null) {
@@ -169,6 +173,10 @@ const previewQuery = (attachmentId: number) => ({
   gcTime: PREVIEW_GC_MS,
   retry: false,
 });
+
+export function previewEmbeddedImage(id: number) {
+  return queryClient.fetchQuery(previewQuery(id));
+}
 
 /** Safe preview payload for one attachment (see comail-core/src/preview.rs). */
 export function useAttachmentPreview(attachmentId: number | null, enabled = true) {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { replyRecipients } from "../../lib/replyRecipients";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
+import { Nextcloud } from "../common/Nextcloud";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import i18n from "../../i18n";
@@ -295,7 +296,7 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
   useEffect(() => {
     if (!showSuggestions) return;
     if (state.mode !== "reply" && state.mode !== "reply_all") return;
-    const threadId = state.replyTo?.threadId;
+    const threadId = state.replyTo?.sourceThreadId ?? state.replyTo?.threadId;
     if (threadId == null) return;
     // Wait for settings: the request sends the whole thread to the AI.
     if (aiQuickReplies === undefined) return;
@@ -647,7 +648,7 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
         }
 
         if (opts.markDone && state.replyTo) {
-          const tid = state.replyTo.threadId;
+          const tid = state.replyTo.sourceThreadId ?? state.replyTo.threadId;
           advanceAfter([tid]);
           void performThreadAction("archive", [tid]);
         }
@@ -685,7 +686,7 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
   };
 
   // Stage files to attach; the backend reads them from disk at dispatch time.
-  const attachFiles = useCallback(async () => {
+  const attachFiles = useCallback(async (defaultPath?:string) => {
     if (sendingRef.current) return;
     if (MOCK_MODE) {
       // fake picker: add one mock file chip
@@ -700,7 +701,7 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
       return;
     }
     try {
-      const picked = await openFileDialog({ multiple: true });
+      const picked = await openFileDialog({ multiple: true, defaultPath });
       if (!picked) return;
       const paths = Array.isArray(picked) ? picked : [picked];
       if (paths.length === 0) return;
@@ -786,7 +787,7 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
       const account = accounts?.find(a => a.id === parent.accountId);
       const signature = (activeSig?.html ?? "").trim();
       const result = (await call("ai_draft", {
-        threadId:parent.threadId, replyToMessageId:parent.id, currentDraft:null,
+        threadId:parent.sourceThreadId ?? parent.threadId, replyToMessageId:parent.id, currentDraft:null,
         instruction:"Draft a concise reply to the selected email, using the latest relevant facts in the thread. Address its questions. Do not invent facts, decisions, promises or completed work. Ask for clarification when needed.",
         senderName:account?.displayName || account?.email || null, voice:voiceOn,
         hasSignature:!!signature,
@@ -845,7 +846,7 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
     try {
       const current = htmlToText(stripSignature(base)).trim();
       const account = accounts?.find((a) => a.id === fieldsRef.current.accountId);
-      const threadId = state.replyTo?.threadId ?? null;
+      const threadId = state.replyTo?.sourceThreadId ?? state.replyTo?.threadId ?? null;
       const text = await call("ai_draft", {
         threadId,
         replyToMessageId: state.replyTo?.id ?? null,
@@ -1633,6 +1634,9 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
           >
             {t("compose:attach")}
           </Button>
+          <Nextcloud attach={path=>void attachFiles(path)} insert={url=>{
+            if (!sendingRef.current) requestAnimationFrame(()=>bodyRef.current?.insertText(url));
+          }}/>
           <Button
             variant="ai"
             size="sm"

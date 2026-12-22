@@ -72,6 +72,8 @@ export type BodyState = "none" | "fetching" | "cached";
 
 export interface AttachmentMeta {
   id: number;
+  contentId?: string | null;
+  cached?: boolean;
   filename: string | null;
   mimeType: string | null;
   size: number | null;
@@ -102,6 +104,8 @@ export type AttachmentPreview =
 
 export interface MessageDetail {
   id: number;
+  /** Original folder thread if the reader follows a cross-thread reply. */
+  sourceThreadId?: number;
   internetMessageId?: string | null;
   replyParentMid?: string | null;
   draftParentId?: number | null;
@@ -154,6 +158,7 @@ export interface VerificationCode {
 export interface ThreadDetail {
   thread: ThreadSummary;
   messages: MessageDetail[];
+  linkedMessages?: MessageDetail[];
 }
 
 /** What actually happened when unsubscribing - toasts must only claim
@@ -1110,6 +1115,8 @@ export interface Commands {
   get_thread(args: { threadId: number; reader?: boolean }): Promise<ThreadDetail>;
   get_body(args: { messageId: number; reader?: boolean; loadImages?: boolean }): Promise<MessageDetail>;
   chat_html(args: { messageId: number }): Promise<string | null>;
+  nextcloud_roots(args: Record<string,never>): Promise<{server:string;path:string}[]>;
+  nextcloud_letter(args: {root:string;text:string}): Promise<boolean>;
   /** Newest message of the thread that can be unsubscribed from, or null when
    *  the thread really offers none. Recovers the header from the cached raw
    *  message for mail synced before it was fetched. */

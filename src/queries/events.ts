@@ -173,9 +173,24 @@ export function useBackendEvents() {
 
   useEffect(() => {
     let mailRefresh: ReturnType<typeof setTimeout> | undefined;
+    let linksRefresh: ReturnType<typeof setTimeout> | undefined;
     const changedThreads = new Set<number>();
     const scheduleMailRefresh = (threadIds: number[] = []) => {
-      for (const id of threadIds) {
+      const targets = new Set(threadIds);
+      const open = useUi.getState().openThreadId;
+      if (open != null && (!threadIds.length ||
+        queryClient.getQueryData<ThreadDetail>(["thread", open])?.linkedMessages?.some(
+          m => m.sourceThreadId != null && targets.has(m.sourceThreadId)))) targets.add(open);
+      // In-Reply-To can arrive later with a different thread's body.
+      // Recheck the visible projection without evicting its body cache.
+      if (open != null && !targets.has(open) && linksRefresh === undefined) {
+        linksRefresh = setTimeout(() => {
+          linksRefresh = undefined;
+          const current = useUi.getState().openThreadId;
+          if (current != null) void queryClient.invalidateQueries({queryKey:["thread",current],exact:true},{cancelRefetch:false});
+        }, 4_000);
+      }
+      for (const id of targets) {
         // A visible reader waiting for text must not wait for the inbox debounce.
         const waiting = useUi.getState().openThreadId === id &&
           queryClient.getQueryData<ThreadDetail>(["thread", id])?.messages.some(
@@ -332,6 +347,7 @@ export function useBackendEvents() {
     ];
     return () => {
       clearTimeout(mailRefresh);
+      clearTimeout(linksRefresh);
       offs.forEach((off) => off());
     };
   }, []);
