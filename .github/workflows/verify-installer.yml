@@ -21,11 +21,15 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
     timeout-minutes: 15
+    outputs:
+      version: ${{ steps.bundle.outputs.version }}
+      checksum: ${{ steps.bundle.outputs.checksum }}
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
       - name: Verify the tagged build and retrieve the exact installer
+        id: bundle
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -54,6 +58,8 @@ jobs:
             throw 'Installer checksum mismatch'
           }
           Write-Host "Testing $sha / $($file.Name) / SHA256 $hash"
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "checksum=$hash" >> $env:GITHUB_OUTPUT
           "PACKAGE_VERSION=$version" | Out-File $env:GITHUB_ENV -Append
       - uses: actions/setup-node@v7
         if: inputs.webview_test
@@ -159,3 +165,70 @@ jobs:
             Write-Host "Uninstall removed both executables"
           }
           Write-Host "MostMail $version successfully installed, tested and uninstalled"
+
+  upgrade:
+    needs: install
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Upgrade the last manual release and check the restarted app
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_ID: ${{ inputs.build_id }}
+          VERSION: ${{ needs.install.outputs.version }}
+          CHECKSUM: ${{ needs.install.outputs.checksum }}
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runners only' }
+          $dir = Join-Path $env:RUNNER_TEMP 'packages'
+          $root = Join-Path $env:RUNNER_TEMP 'MostMail-upgrade'
+          $app = Join-Path $root 'comail.exe'
+          $db = Join-Path $env:APPDATA 'mostmail-desktop/comail.db'
+          if ((Test-Path $root) -or (Test-Path $db)) { throw 'Expected an empty profile' }
+          gh run download $env:BUILD_ID -R $env:GITHUB_REPOSITORY -n mostmail-windows-x64 -D $dir
+          if ($LASTEXITCODE) { throw 'Artifact download failed' }
+          $setup = Join-Path $dir "MostMail_$($env:VERSION)_x64-setup.exe"
+          if ((Get-FileHash $setup).Hash -ne $env:CHECKSUM) { throw 'New installer changed' }
+          $old = Join-Path $dir 'MostMail_0.2.46_x64-setup.exe'
+          gh release download mostmail-v0.2.46 -R $env:GITHUB_REPOSITORY -p (Split-Path $old -Leaf) -D $dir
+          if ($LASTEXITCODE -or (Get-FileHash $old).Hash -ne '4a93af75dbee8d8bf0ac3198b8a42a3e28e38bcf18f8878e7a5ab11d8ed01a23') { throw 'Unexpected baseline installer' }
+          Remove-Item Env:GH_TOKEN
+          function Wait-MostMailWindow([string]$version) {
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep 1
+              $proc = Get-Process comail -ErrorAction SilentlyContinue |
+                Where-Object { $_.Path -eq $app -and $_.MainWindowTitle -eq 'MostMail' -and $_.Responding } | Select-Object -First 1
+              if ($proc -and (Test-Path $db) -and (Get-Item $db).Length -gt 0) {
+                if ((Get-Item $app).VersionInfo.FileVersion -notin @($version,"$version.0")) { throw 'Unexpected version' }
+                Write-Host "Started MostMail $version"
+                return $proc
+              }
+            }
+            throw "No running MostMail $version in the original installation directory"
+          }
+          $initial = Start-Process -FilePath $old -ArgumentList "/S /D=$root" -WindowStyle Hidden -PassThru -Wait
+          if ($initial.ExitCode) { throw 'Baseline install failed' }
+          Start-Process -FilePath $app -WindowStyle Hidden -WorkingDirectory $root
+          $before = Wait-MostMailWindow '0.2.46'
+          $before.Kill()
+          if (!$before.WaitForExit(10000)) { throw 'Baseline app did not exit' }
+          python scripts/verify-upgrade-profile.py prepare
+          if ($LASTEXITCODE) { throw 'Test profile setup failed' }
+          # Exact passive NSIS flags sent by the Tauri updater. Wait only for
+          # the installer, not its child process (the relaunched application).
+          $upgrade = Start-Process -FilePath $setup -ArgumentList '/P /R /UPDATE /ARGS' -WindowStyle Hidden -PassThru
+          if (!$upgrade.WaitForExit(120000) -or $upgrade.ExitCode) { throw 'Upgrade failed' }
+          $after = Wait-MostMailWindow $env:VERSION
+          try {
+            python scripts/verify-upgrade-profile.py verify
+            if ($LASTEXITCODE) { throw 'Profile check failed' }
+            Write-Host "Upgrade 0.2.46 to $env:VERSION preserved mailboxes, settings and draft"
+          } finally {
+            if (!$after.HasExited) { $after.Kill() }
+          }
