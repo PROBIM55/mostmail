@@ -83,14 +83,21 @@ jobs:
           }
           $env:FIXTURE_PYTHON = (Get-Command python.exe).Source
           $node = (Get-Command node.exe).Source
-          # Python is used only for the test server. The installed client and
-          # its bundled helper must work with just Windows on their PATH.
-          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-          & $node scripts/verify-installed.mjs $app
-          if ($LASTEXITCODE) { throw 'Installed client test failed' }
-          $uninstaller = Join-Path $root 'uninstall.exe'
-          $process = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
-          if ($process.ExitCode) { throw "Uninstaller failed with $($process.ExitCode)" }
-          for ($i=0; $i -lt 30 -and ((Test-Path $app) -or (Test-Path $helper)); $i++) { Start-Sleep 1 }
-          if ((Test-Path $app) -or (Test-Path $helper)) { throw 'Application files remain after uninstall' }
+          # Keep the runner's normal desktop environment, excluding Python.
+          $env:PATH = (($env:PATH -split ';') | Where-Object {
+            $_ -and $_ -notmatch '(?i)python' -and !(Test-Path -LiteralPath (Join-Path $_ 'python.exe'))
+          }) -join ';'
+          try {
+            & $env:FIXTURE_PYTHON bridge/verify_bundle.py $helper
+            if ($LASTEXITCODE) { throw 'Installed Exchange helper failed' }
+            & $node scripts/verify-installed.mjs $app
+            if ($LASTEXITCODE) { throw 'Installed client test failed' }
+          } finally {
+            $uninstaller = Join-Path $root 'uninstall.exe'
+            $process = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
+            if ($process.ExitCode) { throw "Uninstaller failed with $($process.ExitCode)" }
+            for ($i=0; $i -lt 30 -and ((Test-Path $app) -or (Test-Path $helper)); $i++) { Start-Sleep 1 }
+            if ((Test-Path $app) -or (Test-Path $helper)) { throw 'Application files remain after uninstall' }
+            Write-Host "Uninstall removed both executables"
+          }
           Write-Host "MostMail $version successfully installed, tested and uninstalled"

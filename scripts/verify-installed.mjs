@@ -12,8 +12,8 @@ assert.equal(env.GITHUB_ACTIONS, "true");
 assert.equal(process.platform, "win32");
 assert.equal(process.argv[2], path.join(env.RUNNER_TEMP, "MostMail-installed", "comail.exe"));
 assert.ok(!fs.existsSync(path.join(env.APPDATA, "mostmail-desktop", "comail.db")));
-// Keep the default WebView2 data directory on the disposable runner. Its
-// Windows permissions are different from the Actions temporary directory.
+// Use the disposable runner's normal LocalAppData permissions, outside
+// the Actions checkout and temporary installer directory.
 const exchange = path.join(env.LOCALAPPDATA, "MostMailDesktop", "Exchange");
 assert.ok(!fs.existsSync(exchange));
 
@@ -36,11 +36,13 @@ try {
     once(fixture.stdout, "data").then(([data]) => data.toString()),
     once(fixture, "exit").then(() => { throw new Error("Test mail server exited early"); }),
   ]));
-  const port = 19198;
+  const userData = fs.mkdtempSync(path.join(env.LOCALAPPDATA, "MostMail-WebView-"));
+  const activePort = path.join(userData, "DevToolsActivePort");
   app = spawn(process.argv[2], [], {
-    windowsHide: true, stdio: ["ignore", "ignore", "inherit"], env: {
+    cwd: path.dirname(process.argv[2]), windowsHide: true, stdio: ["ignore", "ignore", "inherit"], env: {
       ...env, REQUESTS_CA_BUNDLE: server.ca, NO_PROXY: "*",
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--disable-gpu --remote-debugging-address=127.0.0.1 --remote-debugging-port=" + port,
+      WEBVIEW2_USER_DATA_FOLDER: userData,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--disable-gpu --remote-debugging-address=127.0.0.1 --remote-debugging-port=0",
     },
   });
   let lastStatus;
@@ -48,6 +50,18 @@ try {
     assert.equal(app.exitCode, null, "MostMail exited before opening its window");
     let status;
     try {
+      const portFile = [activePort, path.join(userData, "EBWebView", "DevToolsActivePort")].find(p => fs.existsSync(p));
+      if (!portFile) {
+        if (lastStatus !== "missing") console.log("Waiting for the WebView2 debug port file");
+        lastStatus = "missing";
+        return false;
+      }
+      const port = Number.parseInt(fs.readFileSync(portFile, "utf8"), 10);
+      if (!Number.isInteger(port) || port <= 0 || port > 65535) {
+        if (lastStatus !== "invalid") console.log("Waiting for a valid WebView2 port");
+        lastStatus = "invalid";
+        return false;
+      }
       const tabs = await (await fetch("http://127.0.0.1:" + port + "/json/list",
         { signal: AbortSignal.timeout(2000) })).json();
       const target = tabs.find(tab => ["page", "webview"].includes(tab.type) &&
@@ -68,9 +82,10 @@ try {
   }, 75000).catch(error => {
     const powershell = path.join(env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     execFileSync(powershell, ["-NoProfile", "-Command",
-      "Get-Process comail,msedgewebview2 -ErrorAction SilentlyContinue | Select-Object Name,MainWindowTitle,Responding,SessionId; exit 0"],
+      "Get-Process comail,msedgewebview2 -ErrorAction SilentlyContinue | Select-Object Name,MainWindowTitle,Responding,SessionId | Format-Table | Out-Host; exit 0"],
       { stdio: "inherit", windowsHide: true });
     console.log("Profile created:", fs.existsSync(path.join(env.APPDATA, "mostmail-desktop", "comail.db")));
+    console.log("WebView initialized:", fs.readdirSync(userData).length > 0);
     throw error;
   });
   socket = new WebSocket(page.webSocketDebuggerUrl);
