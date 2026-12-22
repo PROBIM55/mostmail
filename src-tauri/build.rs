@@ -20,6 +20,12 @@ const CONST_PROTOCOLS: &str = r#"["AppIntent","EntityQuery","AppEntity","Transie
 
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(apple_intents)");
+    // Standalone examples do not inherit the main Tauri executable's manifest.
+    // TaskDialogIndirect needs version 6 of the Windows common controls.
+    if env::var("TARGET").is_ok_and(|target| target.ends_with("windows-msvc")) {
+        println!("cargo:rustc-link-arg-examples=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-examples=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
+    }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         // Swift concurrency (used by comail-core's Apple Intelligence bridge
         // and the intents) is referenced via @rpath; it lives in /usr/lib/swift.
