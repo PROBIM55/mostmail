@@ -1,62 +1,113 @@
-import { useCallback } from "react";
-import { useTranslation } from "react-i18next";
-import { errorMessage } from "../ipc/errors";
-import { installUpdate, type UpdateInfo } from "../ipc/updater";
+import { useEffect } from "react";
+import { create } from "zustand";
+import { updateClient } from "../ipc/updater";
 import { useUi } from "../stores/ui";
 
-// Shared by the startup and Settings flows so two update offers cannot start
-// overlapping downloads of the same installer.
-let installInProgress = false;
+type UpdateStatus = "idle" | "checking" | "current" | "available" | "downloading" | "ready" | "installing";
+type Problem = "checkFailed" | "downloadFailed" | "installFailed" | "finishEditing" | "waitForMail";
+type UpdateState = {
+  status: UpdateStatus;
+  version: string | null;
+  percent: number | null;
+  problem: Problem | null;
+  check: (manual?: boolean) => Promise<void>;
+  install: () => Promise<void>;
+};
 
-/**
- * Returns a callback that installs a found update while showing live download
- * progress. It pushes a single toast, updates its message and progress bar as
- * bytes arrive, then hands off to the plugin's relaunch (which tears down the
- * UI, so no success toast is needed). Both the startup check and the Settings
- * "check for updates" flow share this so their progress UX stays identical.
- */
-export function useInstallUpdate() {
-  const { t } = useTranslation();
-  const pushToast = useUi((s) => s.pushToast);
-  const updateToast = useUi((s) => s.updateToast);
-  const dismissToast = useUi((s) => s.dismissToast);
+function editing() {
+  const ui = useUi.getState();
+  const inAbout = ui.panel === "settings" && typeof document !== "undefined" &&
+    document.querySelector("[data-update-settings]");
+  return !!(ui.composerDirty || (ui.composer && !ui.composer.passive) ||
+    ui.eventCreate || ui.addAccountOpen || (ui.panel && !inAbout) ||
+    Object.values(ui.minimizedReplies).some(reply => reply?.saving || reply?.initial?.unsaved));
+}
 
-  return useCallback(
-    (update: UpdateInfo) => {
-      if (installInProgress) return;
-      installInProgress = true;
-      // Long-lived toast: it lasts the whole download and is replaced by the
-      // relaunch on success, or swapped for an error toast on failure.
-      const id = pushToast({
-        kind: "info",
-        message: t("settings:about.preparingUpdate"),
-        progress: null,
-        durationMs: 10 * 60 * 1000,
-      });
-      void installUpdate(update, (p) => {
-        if (p.fraction == null) {
-          updateToast(id, {
-            message: t("settings:about.downloadingUnknown"),
-            progress: null,
+// A single check, download and verified package are shared by Settings and
+// the top bar. A background check must never install an update on its own.
+export function createUpdateStore(client: typeof updateClient, blocked = editing) {
+  return create<UpdateState>((set, get) => ({
+    status: "idle", version: null, percent: null, problem: null,
+    async check(manual = false) {
+      if (!client.supported || !["idle", "current"].includes(get().status)) return;
+      set({ status: "checking", problem: null });
+      try {
+        const version = await client.check();
+        set({ status: version ? "available" : "current", version });
+      } catch {
+        set({ status: "idle", problem: manual ? "checkFailed" : null });
+      }
+    },
+    async install() {
+      const { version, status } = get();
+      if (!version || (status !== "available" && status !== "ready")) return;
+      if (blocked()) {
+        set({ problem: "finishEditing" });
+        return;
+      }
+      if (status !== "ready") {
+        set({ status: "downloading", problem: null, percent: null });
+        try {
+          await client.download(version, percent => {
+            if (get().status === "downloading") set({ percent });
           });
+        } catch {
+          set({ status: "idle", problem: "downloadFailed", version: null, percent: null });
           return;
         }
-        const percent = Math.round(p.fraction * 100);
-        updateToast(id, {
-          message:
-            percent >= 100
-              ? t("settings:about.installing")
-              : t("settings:about.downloading", { percent }),
-          // Installation has no byte total, so switch back to a clearly active
-          // indeterminate bar instead of leaving a frozen 100% download bar.
-          progress: percent >= 100 ? null : p.fraction,
-        });
-      }).catch((err) => {
-        installInProgress = false;
-        dismissToast(id);
-        pushToast({ kind: "error", message: errorMessage(err) });
-      });
+      }
+      // The user may have started a reply while the package was downloading.
+      // Keep the verified file and require another click after editing.
+      if (blocked()) {
+        set({ status: "ready", problem: "finishEditing" });
+        return;
+      }
+      set({ status: "installing", problem: null });
+      try {
+        await client.install(version);
+      } catch (err) {
+        if (err === "stale") {
+          set({ status: "idle", version: null, problem: "checkFailed" });
+        } else {
+          set({ status: "ready", problem: err === "busy" ? "waitForMail" : "installFailed" });
+        }
+      }
     },
-    [t, pushToast, updateToast, dismissToast],
-  );
+  }));
+}
+
+export const useInstallUpdate = createUpdateStore(updateClient);
+
+const INTERVAL = 6 * 60 * 60 * 1000;
+
+export function useUpdateChecks() {
+  useEffect(() => {
+    if (!updateClient.supported) return;
+    let lastCheck = 0;
+    const check = () => {
+      if (!navigator.onLine || Date.now() - lastCheck < 60_000) return;
+      lastCheck = Date.now();
+      void useInstallUpdate.getState().check();
+    };
+    const first = window.setTimeout(check, 12_000);
+    const periodic = window.setInterval(check, INTERVAL);
+    const visible = () => {
+      if (!document.hidden && Date.now() - lastCheck >= INTERVAL) check();
+    };
+    const stopShortcuts = (event: KeyboardEvent) => {
+      if (useInstallUpdate.getState().status !== "installing") return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    window.addEventListener("keydown", stopShortcuts, true);
+    window.addEventListener("online", check);
+    document.addEventListener("visibilitychange", visible);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(periodic);
+      window.removeEventListener("keydown", stopShortcuts, true);
+      window.removeEventListener("online", check);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, []);
 }

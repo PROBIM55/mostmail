@@ -25,6 +25,14 @@ const MAX_ATTEMPTS: i64 = 8;
 const MAX_ACTIONS_PER_SLICE: i64 = 20;
 const MAX_SLICE_DURATION: Duration = Duration::from_secs(2);
 
+// Each account can send independently. Installation requires exclusive
+// access until process exit, including the gap between SMTP and SQLite.
+static DELIVERY_GATE: tokio::sync::RwLock<()> = tokio::sync::RwLock::const_new(());
+
+pub fn pause_for_update() -> Option<tokio::sync::RwLockWriteGuard<'static, ()>> {
+    DELIVERY_GATE.try_write().ok()
+}
+
 /// Outcome of one fair pending-action execution slice.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ActionSliceResult {
@@ -40,6 +48,7 @@ pub async fn execute_due(
     config: &AccountConfig,
     session: &mut Session,
 ) -> Result<ActionSliceResult> {
+    let _delivery = DELIVERY_GATE.read().await;
     let account_id = config.id;
     let started = Instant::now();
     let due = ctx

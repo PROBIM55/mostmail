@@ -11,6 +11,7 @@ import { useAccounts, useFolders, useSettings } from "../../queries/hooks";
 import { useUi } from "../../stores/ui";
 import { Button, IconButton } from "../ui/Button";
 import { SyncControl } from "./SyncControl";
+import { UpdateControl } from "./UpdateControl";
 
 export function TopBar() {
   const { t } = useTranslation();
@@ -91,6 +92,7 @@ export function TopBar() {
         </span>
       )}
 
+      <UpdateControl />
       <SyncControl
         syncing={syncing}
         statusLabel={t("common:topbar.checkingMail")}

@@ -97,11 +97,31 @@ pub struct Bridge {
     exe: PathBuf,
     keys: Keys,
     cleanup: Arc<AtomicBool>,
+    pause: Arc<AtomicBool>,
+    idle: Arc<AtomicBool>,
     // Serialise enrollment to avoid two simultaneous initialisations of TLS.
     enrollment: tokio::sync::Mutex<()>,
 }
 
 impl Bridge {
+    // Never let NSIS replace a running Exchange helper or interrupt enrollment.
+    // On failure, dropping the guard allows the watchdog to restart the helper.
+    pub async fn pause_for_update(&self) -> Result<UpdatePause<'_>, String> {
+        let enrollment = self.enrollment.try_lock().map_err(|_| "busy")?;
+        let guard = UpdatePause {
+            bridge: self,
+            _enrollment: enrollment,
+        };
+        self.pause.store(true, Ordering::Release);
+        for _ in 0..150 {
+            if self.idle.load(Ordering::Acquire) {
+                return Ok(guard);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        Err("busy".into())
+    }
+
     pub async fn start(resources: Option<PathBuf>, core: &Core) -> Self {
         let exe = resources
             .map(|p| p.join("resources/exchange/MostMailExchange/MostMailExchange.exe"))
@@ -113,7 +133,11 @@ impl Bridge {
             .unwrap_or_default();
         let keys: Keys = Arc::new(Mutex::new(active.iter().filter_map(account_key).collect()));
         let cleanup = Arc::new(AtomicBool::new(true));
+        let pause = Arc::new(AtomicBool::new(false));
+        let idle = Arc::new(AtomicBool::new(true));
         if cfg!(windows) && exe.is_file() {
+            idle.store(false, Ordering::Release);
+            let (stopping, stopped) = (pause.clone(), idle.clone());
             let pending = cleanup.clone();
             let (path, watch, core) = (exe.clone(), Arc::downgrade(&keys), core.clone());
             tauri::async_runtime::spawn(async move {
@@ -124,6 +148,23 @@ impl Bridge {
                     let Some(desired) = watch.upgrade().map(|k| k.lock().unwrap().clone()) else {
                         break;
                     };
+                    if stopping.load(Ordering::Acquire) {
+                        if let Some(c) = child.as_mut() {
+                            drop(c.stdin.take());
+                            if let Ok(Some(_)) = c.try_wait() {
+                                child = None;
+                            }
+                        }
+                        if child.is_none() {
+                            stopped.store(true, Ordering::Release);
+                            while stopping.load(Ordering::Acquire) {
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                            }
+                            stopped.store(false, Ordering::Release);
+                        }
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue;
+                    }
                     if let Some(c) = child.as_mut() {
                         if !matches!(c.try_wait(), Ok(None)) {
                             child = None;
@@ -201,6 +242,8 @@ impl Bridge {
             exe,
             keys,
             cleanup,
+            pause,
+            idle,
             enrollment: tokio::sync::Mutex::new(()),
         }
     }
@@ -220,6 +263,17 @@ impl Bridge {
             Err(_) => return Err("Не удалось удалить защищённую запись Exchange.".into()),
         }
         marked.map_err(|_| "Не удалось запланировать очистку локальной копии Exchange.".into())
+    }
+}
+
+pub struct UpdatePause<'a> {
+    bridge: &'a Bridge,
+    _enrollment: tokio::sync::MutexGuard<'a, ()>,
+}
+
+impl Drop for UpdatePause<'_> {
+    fn drop(&mut self) {
+        self.bridge.pause.store(false, Ordering::Release);
     }
 }
 

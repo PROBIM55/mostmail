@@ -3,6 +3,7 @@ mod commands;
 mod events;
 mod exchange_bridge;
 mod notifications;
+mod updates;
 
 use comail_core::config::Paths;
 use comail_core::Core;
@@ -201,6 +202,8 @@ pub fn run() {
     configure_linux_renderer();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(updates::PendingUpdate::default())
         .plugin(tauri_plugin_opener::init())
         // Backstop for external links the in-webview JS interception didn't catch
         // (email-body links in the sandboxed iframe, AI-answer links): open
@@ -368,6 +371,9 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            updates::check_update,
+            updates::download_update,
+            updates::install_update,
             commands::mostmail_notification_test,
             commands::ui_ready,
             commands::cinema_close,

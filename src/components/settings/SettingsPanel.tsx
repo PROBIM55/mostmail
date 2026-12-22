@@ -9,6 +9,7 @@ import i18n, {
 import { call } from "../../ipc/commands";
 import { errorMessage } from "../../ipc/errors";
 import { appVersion } from "../../ipc/updater";
+import { UpdateControl } from "../common/UpdateControl";
 import { HEATMAP_OPACITY, heatmapLevel } from "../../lib/heatmap";
 import type {
   AiTier,
@@ -1402,7 +1403,7 @@ const AI_PROVIDER_PRESETS: {
   },
 ];
 
-/** Version readout and the public download page. */
+/** Version readout and signed updates. */
 function AboutSection() {
   const { t } = useTranslation();
   const pushToast = useUi((s) => s.pushToast);
@@ -1430,12 +1431,7 @@ function AboutSection() {
           <span className="text-base tabular-nums text-ink-muted">
             {version || "…"}
           </span>
-          <Button size="sm" onClick={() => {
-            const url = "https://github.com/PROBIM55/mostmail/releases";
-            void openUrl(url).catch(() => window.open(url, "_blank", "noopener,noreferrer"));
-          }}>
-            {t("settings:about.checkUpdates")}
-          </Button>
+          <UpdateControl settings />
         </div>
       </SettingRow>
       <SettingRow

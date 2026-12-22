@@ -1,4 +1,6 @@
 import { MostMailStatus, useExchangeStatus } from "./components/common/MostMailStatus";
+import { UpdateOverlay } from "./components/common/UpdateControl";
+import { useInstallUpdate, useUpdateChecks } from "./lib/useInstallUpdate";
 import { useEffect, useMemo, useState } from "react";
 import { CalendarDrawer } from "./components/calendar/CalendarDrawer";
 import { CalendarScreen } from "./components/calendar/CalendarScreen";
@@ -61,6 +63,13 @@ const PREVIEW_ONBOARDING =
     new URLSearchParams(window.location.search).has("onboarding"));
 
 export default function App() {
+  useUpdateChecks();
+  const updateProblem = useInstallUpdate(s => s.problem);
+  useEffect(() => {
+    if (updateProblem) {
+      useUi.getState().pushToast({kind: "error", message: i18n.t("settings:about." + updateProblem)});
+    }
+  }, [updateProblem]);
   useBackendEvents();
   useDockBadge();
   useThemeSync();
@@ -139,6 +148,7 @@ export default function App() {
   return (
     <div className="relative isolate flex h-full flex-col bg-bg0 text-ink">
       <ThreadOrderSync />
+      <UpdateOverlay />
       {screen === "inbox" && <InboxBackdrop />}
       {screen !== "onboarding" && <MostMailStatus />}
       {screen !== "onboarding" && <TopBar />}
