@@ -7,6 +7,10 @@ on:
         description: Successful Windows installer workflow run for a release tag
         required: true
         type: string
+      webview_test:
+        description: Also exercise mailbox commands on a runner with WebView2 debugging available
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -52,6 +56,7 @@ jobs:
           Write-Host "Testing $sha / $($file.Name) / SHA256 $hash"
           "PACKAGE_VERSION=$version" | Out-File $env:GITHUB_ENV -Append
       - uses: actions/setup-node@v7
+        if: inputs.webview_test
         with:
           node-version: 24
       - uses: actions/setup-python@v6
@@ -63,7 +68,9 @@ jobs:
         shell: pwsh
         env:
           TEST_ENVIRONMENT: ${{ runner.environment }}
+          TEST_WEBVIEW: ${{ inputs.webview_test }}
         run: |
+          if ($env:TEST_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runners only' }
           $setup = Join-Path $env:RUNNER_TEMP "installer/MostMail_$($env:PACKAGE_VERSION)_x64-setup.exe"
           $root = Join-Path $env:RUNNER_TEMP 'MostMail-installed'
           $app = Join-Path $root 'comail.exe'
@@ -82,7 +89,7 @@ jobs:
               ForEach-Object { Write-Host "WebView2 runtime $($_.VersionInfo.ProductVersion)" }
           }
           $env:FIXTURE_PYTHON = (Get-Command python.exe).Source
-          $node = (Get-Command node.exe).Source
+          if ($env:TEST_WEBVIEW -eq 'true') { $node = (Get-Command node.exe).Source }
           # Keep the runner's normal desktop environment, excluding Python.
           $env:PATH = (($env:PATH -split ';') | Where-Object {
             $_ -and $_ -notmatch '(?i)python' -and !(Test-Path -LiteralPath (Join-Path $_ 'python.exe'))
@@ -90,8 +97,48 @@ jobs:
           try {
             & $env:FIXTURE_PYTHON bridge/verify_bundle.py $helper
             if ($LASTEXITCODE) { throw 'Installed Exchange helper failed' }
-            & $node scripts/verify-installed.mjs $app
-            if ($LASTEXITCODE) { throw 'Installed client test failed' }
+            if ($env:TEST_WEBVIEW -eq 'true') {
+              & $node scripts/verify-installed.mjs $app
+              if ($LASTEXITCODE) { throw 'Installed client test failed' }
+            } else {
+              # Test the actual application window without requiring the
+              # optional WebView2 debugging interface on a hosted machine.
+              $database = Join-Path $env:APPDATA 'mostmail-desktop/comail.db'
+              if (Test-Path -LiteralPath $database) { throw 'Expected an empty application profile' }
+              $client = Start-Process -FilePath $app -WorkingDirectory $root -PassThru -WindowStyle Hidden
+              try {
+                $ready = $false
+                for ($i=0; $i -lt 60; $i++) {
+                  Start-Sleep 1
+                  $client.Refresh()
+                  if ($client.HasExited) { throw "MostMail exited with $($client.ExitCode)" }
+                  if ($client.MainWindowTitle -eq 'MostMail' -and $client.Responding -and
+                      (Test-Path -LiteralPath $database) -and (Get-Item $database).Length -gt 0) {
+                    $ready = $true
+                    break
+                  }
+                }
+                if (!$ready) { throw 'No responsive MostMail window with a new profile' }
+                $views = Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe' AND ParentProcessId=$($client.Id)"
+                if (!$views) { throw 'MostMail WebView2 process missing' }
+                Write-Host 'New profile, WebView2 and responsive MostMail window OK'
+                # Wait past the ten-second startup visibility fallback.
+                Start-Sleep 11
+                $client.Refresh()
+                if (!$client.CloseMainWindow()) { throw 'Close request was not delivered' }
+                Start-Sleep 3
+                $client.Refresh()
+                if ($client.HasExited -or $client.MainWindowHandle -ne [IntPtr]::Zero) {
+                  throw 'Expected MostMail to hide its window and keep running'
+                }
+                Write-Host 'Close to tray OK'
+              } finally {
+                if (!$client.HasExited) {
+                  $client.Kill()
+                  if (!$client.WaitForExit(10000)) { throw 'Test process did not stop' }
+                }
+              }
+            }
           } finally {
             $uninstaller = Join-Path $root 'uninstall.exe'
             $process = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru -WindowStyle Hidden
