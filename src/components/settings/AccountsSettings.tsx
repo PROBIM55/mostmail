@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
+import { useExchangeStatus } from "../common/MostMailStatus";
 import { useTranslation } from "react-i18next";
 import { call } from "../../ipc/commands";
 import { errorMessage } from "../../ipc/errors";
@@ -164,6 +165,7 @@ function AccountRow({
   const { t } = useTranslation();
   const pushToast = useUi(s => s.pushToast);
   const [contactSync, setContactSync] = useState(false);
+  const exchange = useExchangeStatus().data?.some(item => item.account === a.email);
   const [contactCount, setContactCount] = useState<number>();
   const name = settings?.accountShortNames?.[String(a.id)] || accountLabel(a);
   const color = accountColor(a, settings?.accountColors);
@@ -195,7 +197,7 @@ function AccountRow({
           <span className="truncate text-sm text-ink-faint">{a.email}</span>
         </span>
         <span className="mt-0.5 flex items-center gap-1.5 text-xs text-ink-faint">
-          <span>{t(`settings:accounts.provider.${a.provider}`)}</span>
+          <span>{exchange ? "Exchange" : t(`settings:accounts.provider.${a.provider}`)}</span>
           <span aria-hidden>·</span>
           <span className="size-1.5 rounded-full" style={{ background: SYNC_DOT[a.syncState] }} aria-hidden />
           <span className={signedOut ? "font-medium text-danger" : undefined}>
@@ -215,7 +217,7 @@ function AccountRow({
             : t("common:reauthBanner.action", { provider: t(`settings:accounts.provider.${a.provider}`) })}
         </Button>
       )}
-      {a.provider === "gmail" && a.authKind === "oauth2" && <Button size="sm" icon="users" busy={contactSync}
+      {(exchange || (a.provider === "gmail" && a.authKind === "oauth2")) && <Button size="sm" icon="users" busy={contactSync}
         disabled={reauthDisabled || reauthBusy} onClick={() => void syncContacts()}>
         {t("settings:accounts.addressBookSync")}
       </Button>}

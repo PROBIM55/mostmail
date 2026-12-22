@@ -41,17 +41,19 @@ const TIPS = [
  */
 export function TipsBar() {
   const { t } = useTranslation();
+  const view = useUi((s) => s.view);
   const [dismissed, setDismissed] = useState(() => isDismissed());
   const [splitsTipDismissed, setSplitsTipDismissed] = useState(() => isDismissed(SPLITS_TIP_KEY));
 
   const tips = useMemo(() => {
     const cmds = getCommands();
     return TIPS.flatMap(([id, key]) => {
+      if (id === "mark-done" && (view === "drafts" || view === "trash")) return [];
       const cmd = cmds.find((c) => c.id === id);
       const sc = cmd && shortcutFor(cmd);
       return sc ? [{ key, shortcut: sc }] : [];
     });
-  }, []);
+  }, [view]);
 
   const dismissSplitsTip = () => {
     setSplitsTipDismissed(true);

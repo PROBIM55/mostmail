@@ -1,14 +1,18 @@
 //! Safe in-app attachment previews. Documents are converted to inert data
 //! (sanitized HTML, plain text, cell grids) on the Rust side so the webview
-//! never runs untrusted parsers or scripts; binaries the frontend renders
-//! itself (images, PDFs via pdf.js) are passed through as base64.
+//! never runs embedded document scripts. PDF and IFC use a separate binary
+//! response after explicit selection, without base64 or JSON copies.
 
 use base64::Engine;
 use serde::Serialize;
 use std::io::{Cursor, Read};
+use std::path::Path;
 
-/// Hard cap on the attachment size we will load for preview.
+mod workbook;
+
+/// Default limit for formats that must be materialised in memory.
 pub const MAX_PREVIEW_BYTES: usize = 25 * 1024 * 1024;
+const STREAM_BYTES: usize = 128 * 1024 * 1024;
 /// Cap on plain-text previews (chars) so a giant log can't stall the UI.
 const MAX_TEXT_CHARS: usize = 200_000;
 const MAX_SHEETS: usize = 20;
@@ -39,20 +43,135 @@ pub struct SlidePreview {
 pub enum AttachmentPreview {
     /// Raster/vector image, delivered as a data URI (rendered in an <img>,
     /// where SVG scripts never execute).
-    Image { data_uri: String },
+    Image {
+        data_uri: String,
+    },
     /// PDF bytes; the frontend rasterizes pages with bundled pdf.js.
-    Pdf { base64: String },
+    Pdf {
+        base64: String,
+    },
+    /// Binary IPC avoids constructing a large base64 string in React.
+    PdfFile,
+    Ifc,
     /// Ammonia-sanitized HTML (docx, markdown, html attachments), rendered
     /// inside the same sandboxed iframe used for email bodies.
-    Html { html: String },
+    Html {
+        html: String,
+    },
     /// Spreadsheet / CSV cell grid.
-    Sheet { sheets: Vec<SheetPreview> },
+    Sheet {
+        sheets: Vec<SheetPreview>,
+    },
+    Workbook {
+        names: Vec<String>,
+        sheet: SheetPreview,
+        index: usize,
+        limited: bool,
+    },
     /// Slide-deck text extraction.
-    Slides { slides: Vec<SlidePreview> },
+    Slides {
+        slides: Vec<SlidePreview>,
+    },
     /// Plain text / source code.
-    Text { text: String, truncated: bool },
+    Text {
+        text: String,
+        truncated: bool,
+    },
     /// Not previewable in-app; the UI offers "open externally".
-    Unsupported { reason: String },
+    Unsupported {
+        reason: String,
+    },
+}
+
+fn kind(filename: Option<&str>, mime: Option<&str>) -> Format {
+    let ext = filename
+        .and_then(|f| f.rsplit_once('.'))
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    format_of(&ext, &mime.unwrap_or_default().to_ascii_lowercase())
+}
+
+pub fn file_limit(filename: Option<&str>, mime: Option<&str>) -> usize {
+    match kind(filename, mime) {
+        Format::Xlsx | Format::Xlsb | Format::Csv(_) | Format::Ifc(_) | Format::Pdf => STREAM_BYTES,
+        Format::Docx | Format::Pptx | Format::OpenText(_) => 64 * 1024 * 1024,
+        _ => MAX_PREVIEW_BYTES,
+    }
+}
+
+fn too_large() -> AttachmentPreview {
+    AttachmentPreview::Unsupported {
+        reason: "too_large".into(),
+    }
+}
+
+pub fn binary_kind(filename: Option<&str>, mime: Option<&str>) -> Option<AttachmentPreview> {
+    match kind(filename, mime) {
+        Format::Ifc(_) => Some(AttachmentPreview::Ifc),
+        Format::Pdf => Some(AttachmentPreview::PdfFile),
+        _ => None,
+    }
+}
+
+fn read_limited(reader: impl Read, limit: usize) -> Option<Vec<u8>> {
+    let mut buf = Vec::new();
+    reader.take(limit as u64 + 1).read_to_end(&mut buf).ok()?;
+    (buf.len() <= limit).then_some(buf)
+}
+
+pub fn binary_file(path: &Path, filename: Option<&str>, mime: Option<&str>) -> Option<Vec<u8>> {
+    let file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() > STREAM_BYTES as u64 {
+        return None;
+    }
+    match kind(filename, mime) {
+        Format::Ifc(true) => {
+            let mut zip = zip::ZipArchive::new(file).ok()?;
+            let index = zip
+                .file_names()
+                .position(|name| name.is_ok_and(|n| n.to_ascii_lowercase().ends_with(".ifc")))?;
+            let entry = zip.by_index(index).ok()?;
+            if entry.size() > STREAM_BYTES as u64 {
+                return None;
+            }
+            read_limited(entry, STREAM_BYTES)
+        }
+        Format::Ifc(false) | Format::Pdf => read_limited(file, STREAM_BYTES),
+        _ => None,
+    }
+}
+
+pub fn file_preview(
+    path: &Path,
+    filename: Option<&str>,
+    mime: Option<&str>,
+    index: usize,
+) -> AttachmentPreview {
+    let limit = file_limit(filename, mime);
+    let Ok(file) = std::fs::File::open(path) else {
+        return unsupported_parse("missing cache file");
+    };
+    if file.metadata().map_or(true, |m| m.len() > limit as u64) {
+        return too_large();
+    }
+    match kind(filename, mime) {
+        Format::Xlsx => {
+            workbook::xlsx(file, index).unwrap_or_else(|| unsupported_parse("invalid workbook"))
+        }
+        Format::Xlsb => workbook::xlsb(file, index)
+            .unwrap_or_else(|| unsupported_parse("invalid binary workbook")),
+        Format::Csv(delim) => {
+            let size = file.metadata().map_or(0, |m| m.len());
+            let Some(bytes) = read_limited(file.take(8 * 1024 * 1024), 8 * 1024 * 1024) else {
+                return unsupported_parse("unreadable CSV");
+            };
+            csv_prefix(&bytes, delim, size > bytes.len() as u64)
+        }
+        _ => match read_limited(file, limit) {
+            Some(bytes) => build_preview(&bytes, filename, mime),
+            None => too_large(),
+        },
+    }
 }
 
 /// Build a preview from raw attachment bytes. Never fails: anything we can't
@@ -62,7 +181,7 @@ pub fn build_preview(
     filename: Option<&str>,
     mime: Option<&str>,
 ) -> AttachmentPreview {
-    if bytes.len() > MAX_PREVIEW_BYTES {
+    if bytes.len() > file_limit(filename, mime) {
         return AttachmentPreview::Unsupported {
             reason: "too_large".into(),
         };
@@ -85,6 +204,12 @@ pub fn build_preview(
         },
         Format::Docx => docx_preview(bytes),
         Format::Pptx => pptx_preview(bytes),
+        Format::OpenText(slides) => open_text_preview(bytes, slides),
+        Format::Ifc(_) => AttachmentPreview::Ifc,
+        Format::Xlsx => workbook::xlsx(Cursor::new(bytes), 0)
+            .unwrap_or_else(|| unsupported_parse("invalid workbook")),
+        Format::Xlsb => workbook::xlsb(Cursor::new(bytes), 0)
+            .unwrap_or_else(|| unsupported_parse("invalid binary workbook")),
         Format::Sheet => sheet_preview(bytes),
         Format::Csv(delim) => csv_preview(bytes, delim),
         Format::Markdown => markdown_preview(bytes),
@@ -110,6 +235,10 @@ enum Format {
     Pdf,
     Docx,
     Pptx,
+    OpenText(bool),
+    Ifc(bool),
+    Xlsx,
+    Xlsb,
     Sheet,
     Csv(u8),
     Markdown,
@@ -129,9 +258,15 @@ fn format_of(ext: &str, mime: &str) -> Format {
         "ico" => return Format::Image("image/x-icon"),
         "avif" => return Format::Image("image/avif"),
         "pdf" => return Format::Pdf,
-        "docx" => return Format::Docx,
-        "pptx" | "ppsx" => return Format::Pptx,
-        "xlsx" | "xlsm" | "xlsb" | "xls" | "ods" => return Format::Sheet,
+        "docx" | "docm" | "dotx" => return Format::Docx,
+        "pptx" | "ppsx" | "pptm" | "ppsm" => return Format::Pptx,
+        "odt" => return Format::OpenText(false),
+        "odp" => return Format::OpenText(true),
+        "ifc" => return Format::Ifc(false),
+        "ifczip" => return Format::Ifc(true),
+        "xlsx" | "xlsm" | "xltx" | "xltm" => return Format::Xlsx,
+        "xlsb" => return Format::Xlsb,
+        "xls" | "ods" => return Format::Sheet,
         "csv" => return Format::Csv(b','),
         "tsv" => return Format::Csv(b'\t'),
         "md" | "markdown" => return Format::Markdown,
@@ -165,9 +300,13 @@ fn format_of(ext: &str, mime: &str) -> Format {
         "application/pdf" => Format::Pdf,
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => Format::Docx,
         "application/vnd.openxmlformats-officedocument.presentationml.presentation" => Format::Pptx,
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        | "application/vnd.ms-excel"
-        | "application/vnd.oasis.opendocument.spreadsheet" => Format::Sheet,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => Format::Xlsx,
+        "application/vnd.oasis.opendocument.text" => Format::OpenText(false),
+        "application/vnd.oasis.opendocument.presentation" => Format::OpenText(true),
+        "application/x-step-ifc" | "application/ifc" => Format::Ifc(false),
+        "application/vnd.ms-excel" | "application/vnd.oasis.opendocument.spreadsheet" => {
+            Format::Sheet
+        }
         "text/csv" => Format::Csv(b','),
         "text/tab-separated-values" => Format::Csv(b'\t'),
         "text/markdown" => Format::Markdown,
@@ -211,15 +350,47 @@ fn markdown_preview(bytes: &[u8]) -> AttachmentPreview {
 }
 
 fn csv_preview(bytes: &[u8], delim: u8) -> AttachmentPreview {
+    csv_prefix(bytes, delim, false)
+}
+
+fn csv_prefix(bytes: &[u8], delim: u8, partial: bool) -> AttachmentPreview {
+    use mail_parser::decoders::charsets::map::charset_decoder;
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let decoded;
+    let bytes = if bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff") {
+        decoded = charset_decoder(b"utf-16").unwrap()(bytes);
+        decoded.trim_start_matches('\u{feff}').as_bytes()
+    } else if let Err(e) = std::str::from_utf8(bytes) {
+        if partial && e.error_len().is_none() {
+            &bytes[..e.valid_up_to()]
+        } else {
+            decoded = charset_decoder(b"windows-1251").unwrap()(bytes);
+            decoded.as_bytes()
+        }
+    } else {
+        bytes
+    };
+    let first = bytes.split(|b| *b == b'\n').next().unwrap_or_default();
+    let count = |ch| first.iter().filter(|&&b| b == ch).count();
+    let delim = if delim == b',' && count(b'\t') > count(b',').max(count(b';')) {
+        b'\t'
+    } else if delim == b',' && count(b';') > count(b',') {
+        b';'
+    } else {
+        delim
+    };
     let mut rdr = csv::ReaderBuilder::new()
         .delimiter(delim)
         .has_headers(false)
         .flexible(true)
         .from_reader(bytes);
     let mut rows = Vec::new();
-    let mut truncated = false;
+    let mut truncated = partial;
     for rec in rdr.records() {
-        let Ok(rec) = rec else { break };
+        let Ok(rec) = rec else {
+            truncated = true;
+            break;
+        };
         if rows.len() >= MAX_ROWS {
             truncated = true;
             break;
@@ -227,7 +398,15 @@ fn csv_preview(bytes: &[u8], delim: u8) -> AttachmentPreview {
         if rec.len() > MAX_COLS {
             truncated = true;
         }
-        rows.push(rec.iter().take(MAX_COLS).map(|c| c.to_string()).collect());
+        rows.push(
+            rec.iter()
+                .take(MAX_COLS)
+                .map(|c| {
+                    truncated |= c.len() > 4096;
+                    c.chars().take(4096).collect()
+                })
+                .collect(),
+        );
     }
     AttachmentPreview::Sheet {
         sheets: vec![SheetPreview {
@@ -283,6 +462,73 @@ fn sheet_preview(bytes: &[u8]) -> AttachmentPreview {
     AttachmentPreview::Sheet { sheets }
 }
 
+/// OpenDocument text and slide outlines. Never execute embedded objects.
+fn open_text_preview(bytes: &[u8], slides: bool) -> AttachmentPreview {
+    use quick_xml::events::Event;
+    let Some(data) = read_zip_entry(bytes, "content.xml") else {
+        return unsupported_parse("missing content.xml");
+    };
+    let mut reader = quick_xml::Reader::from_reader(data.as_slice());
+    let mut pages: Vec<SlidePreview> = vec![];
+    let mut text = String::new();
+    let mut html = String::new();
+    let mut inside = false;
+    let mut buf = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf) {
+            Ok(Event::Start(e)) if slides && e.local_name().as_ref() == b"page" => {
+                if pages.len() >= MAX_SLIDES {
+                    break;
+                }
+                pages.push(SlidePreview { lines: vec![] });
+            }
+            Ok(Event::Start(e)) if matches!(e.local_name().as_ref(), b"p" | b"h") => {
+                inside = true;
+                text.clear();
+            }
+            Ok(Event::Empty(e))
+                if inside && matches!(e.local_name().as_ref(), b"s" | b"tab" | b"line-break") =>
+            {
+                text.push(' ')
+            }
+            Ok(Event::Text(t)) if inside => {
+                if let Ok(s) = t.decode() {
+                    text.push_str(&s);
+                }
+            }
+            Ok(Event::GeneralRef(r)) if inside => {
+                if let Some(s) = xml_entity(&r) {
+                    text.push_str(&s);
+                }
+            }
+            Ok(Event::End(e)) if inside && matches!(e.local_name().as_ref(), b"p" | b"h") => {
+                inside = false;
+                if let Some(page) = pages.last_mut() {
+                    page.lines.push(std::mem::take(&mut text));
+                } else if !slides {
+                    let tag = if e.local_name().as_ref() == b"h" {
+                        "h3"
+                    } else {
+                        "p"
+                    };
+                    html.push_str(&format!("<{tag}>{}</{tag}>", escape_html(&text)));
+                }
+            }
+            Ok(Event::Eof) => break,
+            Err(_) => return unsupported_parse("bad content.xml"),
+            _ => {}
+        }
+        buf.clear();
+    }
+    if slides && !pages.is_empty() {
+        AttachmentPreview::Slides { slides: pages }
+    } else if !html.is_empty() {
+        AttachmentPreview::Html { html }
+    } else {
+        unsupported_parse("empty document")
+    }
+}
+
 fn unsupported_parse(detail: &str) -> AttachmentPreview {
     tracing::debug!(detail, "attachment preview parse failed");
     AttachmentPreview::Unsupported {
@@ -307,9 +553,7 @@ fn read_zip_entry(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
     if file.size() > MAX_PREVIEW_BYTES as u64 * 4 {
         return None;
     }
-    let mut buf = Vec::new();
-    file.read_to_end(&mut buf).ok()?;
-    Some(buf)
+    read_limited(&mut file, MAX_PREVIEW_BYTES * 4)
 }
 
 fn escape_html(s: &str) -> String {
@@ -544,6 +788,158 @@ mod tests {
     }
 
     #[test]
+    fn regional_csv_and_sparse_excel_values() {
+        let AttachmentPreview::Sheet { sheets } =
+            csv_preview(b"\xD6\xE5\xF5;\xD1\xF3\xEC\xEC\xE0", b',')
+        else {
+            panic!()
+        };
+        assert_eq!(sheets[0].rows[0], ["Цех", "Сумма"]);
+        let input: Vec<u8> = "\u{feff}Код\tДата"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let AttachmentPreview::Sheet { sheets } = csv_preview(&input, b',') else {
+            panic!()
+        };
+        assert_eq!(sheets[0].rows[0], ["Код", "Дата"]);
+        let input = zip_with(&[
+            (
+                "xl/workbook.xml",
+                r#"<workbook><sheet name="X" r:id="a"/></workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                r#"<Relationship Id="a" Target="worksheets/s.xml"/>"#,
+            ),
+            (
+                "xl/worksheets/s.xml",
+                r#"<sheetData><row/><row><c/><c t="s"><v>1</v></c><c s="0"><v>45292</v></c></row></sheetData>"#,
+            ),
+            (
+                "xl/sharedStrings.xml",
+                "<sst><si/><si><t>Код</t></si></sst>",
+            ),
+            (
+                "xl/styles.xml",
+                r#"<styleSheet><numFmt numFmtId="165" formatCode="dd.mm.yyyy"/><cellXfs><xf numFmtId="165"/></cellXfs></styleSheet>"#,
+            ),
+        ]);
+        let AttachmentPreview::Workbook { sheet, .. } =
+            workbook::xlsx(Cursor::new(&input), 0).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(sheet.rows[1], ["", "Код", "01.01.2024"]);
+    }
+
+    #[test]
+    fn workbook_streams_sheets_and_ignores_fake_dimensions() {
+        let rels = r#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="/xl/worksheets/sheet2.xml"/></Relationships>"#;
+        let wb = r#"<workbook><sheets><sheet name="Сводка &amp; суммы" r:id="rId1"/><sheet name="Факты" r:id="rId2"/></sheets></workbook>"#;
+        let rows = r#"<worksheet><dimension ref="A1:XFD1048576"/><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="C1" t="inlineStr"><is><t>Колонка</t></is></c></row><row r="1001"><c r="A1001"><v>7</v></c></row></sheetData></worksheet>"#;
+        let other = r#"<worksheet><sheetData><row r="2"><c r="B2"><f>2+2</f><v>4</v></c></row></sheetData></worksheet>"#;
+        let bytes = zip_with(&[
+            ("xl/workbook.xml", wb),
+            ("xl/_rels/workbook.xml.rels", rels),
+            ("xl/worksheets/sheet1.xml", rows),
+            ("xl/worksheets/sheet2.xml", other),
+            (
+                "xl/sharedStrings.xml",
+                r#"<sst uniqueCount="9999999999"><si><t>Текст &amp; сумма</t></si></sst>"#,
+            ),
+        ]);
+        let AttachmentPreview::Workbook { names, sheet, .. } =
+            build_preview(&bytes, Some("book.xlsx"), None)
+        else {
+            panic!()
+        };
+        assert_eq!(names, ["Сводка & суммы", "Факты"]);
+        assert_eq!(sheet.rows[0], ["Текст & сумма", "", "Колонка"]);
+        assert!(sheet.truncated);
+        let AttachmentPreview::Workbook { sheet, .. } =
+            workbook::xlsx(Cursor::new(&bytes), 1).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(sheet.rows[1][1], "4");
+        assert!(workbook::xlsx(Cursor::new(&bytes), 2).is_none());
+    }
+
+    #[test]
+    fn big_book_and_ifczip_use_bounded_local_readers() {
+        assert_eq!(file_limit(Some("book.XLSX"), None), 128 * 1024 * 1024);
+        assert_eq!(file_limit(Some("scan.png"), None), 25 * 1024 * 1024);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.ifczip");
+        std::fs::write(
+            &path,
+            zip_with(&[("other.txt", "x"), ("model.ifc", "ISO-10303-21;")]),
+        )
+        .unwrap();
+        assert_eq!(
+            binary_file(&path, Some("model.ifczip"), None).unwrap(),
+            b"ISO-10303-21;"
+        );
+        assert!(binary_file(&path, Some("file.exe"), None).is_none());
+    }
+
+    #[test]
+    fn opens_large_workbook_without_reading_other_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.xlsx");
+        let mut w = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let opt = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, text) in [
+            (
+                "xl/workbook.xml",
+                r#"<workbook><sheets><sheet name="Обзор" r:id="rId1"/></sheets></workbook>"#,
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                r#"<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>"#,
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                r#"<worksheet><sheetData><row r="1"><c r="A1"><v>777</v></c></row></sheetData></worksheet>"#,
+            ),
+        ] {
+            w.start_file(name, opt).unwrap();
+            w.write_all(text.as_bytes()).unwrap();
+        }
+        w.start_file("xl/media/image1.bin", opt).unwrap();
+        for _ in 0..32 {
+            w.write_all(&vec![0; 1024 * 1024]).unwrap();
+        }
+        w.finish().unwrap();
+        assert!(path.metadata().unwrap().len() > 32 * 1024 * 1024);
+        let AttachmentPreview::Workbook { sheet, .. } =
+            file_preview(&path, Some("large.xlsx"), None, 0)
+        else {
+            panic!()
+        };
+        assert_eq!(sheet.rows[0][0], "777");
+    }
+
+    #[test]
+    fn opens_odt_and_odp_without_running_markup() {
+        let bytes = zip_with(&[(
+            "content.xml",
+            "<doc><draw:page><text:p>Текст &lt;script&gt;</text:p></draw:page></doc>",
+        )]);
+        let AttachmentPreview::Html { html } = build_preview(&bytes, Some("a.odt"), None) else {
+            panic!()
+        };
+        assert_eq!(html, "<p>Текст &lt;script&gt;</p>");
+        let AttachmentPreview::Slides { slides } = build_preview(&bytes, Some("a.odp"), None)
+        else {
+            panic!()
+        };
+        assert_eq!(slides[0].lines, ["Текст <script>"]);
+    }
+
+    #[test]
     fn image_becomes_data_uri() {
         let p = build_preview(&[0x89, 0x50, 0x4e, 0x47], Some("pic.PNG"), None);
         match p {
@@ -665,7 +1061,7 @@ mod tests {
 
     #[test]
     fn oversized_is_rejected() {
-        let p = build_preview(&vec![0u8; MAX_PREVIEW_BYTES + 1], Some("big.pdf"), None);
+        let p = build_preview(&vec![0u8; MAX_PREVIEW_BYTES + 1], Some("big.png"), None);
         match p {
             AttachmentPreview::Unsupported { reason } => assert_eq!(reason, "too_large"),
             other => panic!("expected unsupported, got {other:?}"),

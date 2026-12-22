@@ -1,6 +1,7 @@
 mod apple_intents;
 mod commands;
 mod events;
+mod exchange_bridge;
 mod notifications;
 
 use comail_core::config::Paths;
@@ -289,6 +290,9 @@ pub fn run() {
                     .expect("failed to start comail core");
                 events::spawn_forwarder(handle.clone(), core.bus.subscribe());
                 let lang = resolve_lang(&core.get_settings().await.unwrap_or_default().language);
+                let bridge =
+                    exchange_bridge::Bridge::start(handle.path().resource_dir().ok(), &core).await;
+                handle.manage(bridge);
                 handle.manage(AppState { core: core.clone() });
                 apple_intents::install(&handle);
                 notifications::spawn_dispatcher(handle.clone(), core);
@@ -369,6 +373,8 @@ pub fn run() {
             commands::cinema_close,
             commands::list_accounts,
             commands::add_account_password,
+            exchange_bridge::add_exchange_account,
+            exchange_bridge::mostmail_status,
             commands::test_connection,
             commands::set_account_display_name,
             commands::remove_account,
@@ -378,6 +384,7 @@ pub fn run() {
             commands::list_threads,
             commands::get_thread,
             commands::get_body,
+            commands::chat_html,
             commands::thread_unsubscribe_message,
             commands::unsubscribe_message,
             commands::get_attachment,
@@ -386,6 +393,7 @@ pub fn run() {
             commands::open_logs_dir,
             commands::focus_main_window,
             commands::preview_attachment,
+            commands::preview_binary,
             commands::list_folders,
             commands::perform_action,
             commands::undo_last,

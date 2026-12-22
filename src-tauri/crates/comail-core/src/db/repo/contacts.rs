@@ -431,7 +431,7 @@ mod tests {
             &mut conn,
             1,
             vec![
-                addr("same@example.org", Some("МОСТ — Иван")),
+                addr("same@example.org", Some("Иван (отдел 1)")),
                 addr("only1@example.org", Some("Мария")),
             ],
         )
@@ -440,7 +440,7 @@ mod tests {
             &mut conn,
             2,
             vec![
-                addr("same@example.org", Some("ЗМК — Иван")),
+                addr("same@example.org", Some("Иван (отдел 2)")),
                 addr("only2@example.org", Some("Анна")),
             ],
         )
@@ -448,11 +448,11 @@ mod tests {
 
         assert_eq!(
             autocomplete(&conn, "иван", Some(1), 8).unwrap(),
-            [addr("same@example.org", Some("МОСТ — Иван"))]
+            [addr("same@example.org", Some("Иван (отдел 1)"))]
         );
         assert_eq!(
             autocomplete(&conn, "иван", Some(2), 8).unwrap(),
-            [addr("same@example.org", Some("ЗМК — Иван"))]
+            [addr("same@example.org", Some("Иван (отдел 2)"))]
         );
         assert_eq!(autocomplete(&conn, "", Some(2), 8).unwrap().len(), 2);
         assert!(autocomplete(&conn, "Анна", Some(1), 8).unwrap().is_empty());

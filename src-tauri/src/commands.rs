@@ -61,8 +61,12 @@ pub async fn set_account_display_name(
 }
 
 #[tauri::command]
-pub async fn remove_account(state: State<'_, AppState>, account_id: i64) -> CmdResult<()> {
-    state.core.remove_account(account_id).await.map_err(err)
+pub async fn remove_account(
+    state: State<'_, AppState>,
+    bridge: State<'_, crate::exchange_bridge::Bridge>,
+    account_id: i64,
+) -> CmdResult<()> {
+    crate::exchange_bridge::remove(&state.core, &bridge, account_id).await
 }
 
 #[tauri::command]
@@ -156,8 +160,15 @@ pub async fn get_body(
     state: State<'_, AppState>,
     message_id: i64,
     reader: Option<bool>,
+    load_images: Option<bool>,
 ) -> CmdResult<MessageDetail> {
-    if reader.unwrap_or(false) {
+    if load_images.unwrap_or(false) {
+        state
+            .core
+            .get_body_with_images(message_id)
+            .await
+            .map_err(err)
+    } else if reader.unwrap_or(false) {
         state.core.get_reader_body(message_id).await.map_err(err)
     } else {
         state.core.get_body(message_id).await.map_err(err)
@@ -317,17 +328,35 @@ pub async fn save_attachment(
         .map_err(err)
 }
 
-/// Converts the attachment to a safe in-app preview payload (sanitized
-/// HTML / text / cell grid / base64 media) without touching the disk.
+#[tauri::command]
+pub async fn chat_html(state: State<'_, AppState>, message_id: i64) -> CmdResult<Option<String>> {
+    state.core.chat_html(message_id).await.map_err(err)
+}
+
+/// Select a worksheet, document preview or binary viewer for one attachment.
 #[tauri::command]
 pub async fn preview_attachment(
     state: State<'_, AppState>,
     attachment_id: i64,
+    sheet_index: Option<usize>,
 ) -> CmdResult<comail_core::preview::AttachmentPreview> {
     state
         .core
-        .preview_attachment(attachment_id)
+        .preview_sheet(attachment_id, sheet_index.unwrap_or(0))
         .await
+        .map_err(err)
+}
+
+#[tauri::command]
+pub async fn preview_binary(
+    state: State<'_, AppState>,
+    attachment_id: i64,
+) -> CmdResult<tauri::ipc::Response> {
+    state
+        .core
+        .preview_binary(attachment_id)
+        .await
+        .map(tauri::ipc::Response::new)
         .map_err(err)
 }
 

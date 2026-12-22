@@ -33,8 +33,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r bridge/requirements.txt
+      - run: python bridge/run_tests.py
       - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
+      - run: pnpm build
       - run: pnpm test
       - run: cargo fmt --all --check
         working-directory: src-tauri
@@ -45,3 +50,5 @@ jobs:
           $env:COMAIL_CREDENTIALS_INSECURE_FILE = Join-Path $env:RUNNER_TEMP "test-credentials.json"
           Set-Content -LiteralPath $env:COMAIL_CREDENTIALS_INSECURE_FILE -Value '{}' -Encoding ascii
           cargo test --locked -p comail-core --lib --test mostmail_send_identity -- --test-threads=1
+      - run: cargo check --locked -p comail --features tauri/custom-protocol
+        working-directory: src-tauri

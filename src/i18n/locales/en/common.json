@@ -1,6 +1,6 @@
 {
   "minimum": "min {{value}}",
-  "mostmail":{"connectionWarning":"Sync issue: {{account}}. Saved mail remains available."},
+  "mostmail":{"connectionWarning":"Sync issue: {{account}}. Saved mail remains available.","bodyWarning":"Some messages in {{account}} are taking longer to open. Inbox sync is active."},
   "permanentDelete": {
     "title": "Delete permanently",
     "confirm_one": "Permanently delete the messages in Trash from {{count}} selected conversation? Messages outside Trash will be kept. This cannot be undone.",
@@ -48,6 +48,8 @@
     "megabytes": "MB"
   },
   "action": {
+    "restoreFromTrash": "Restore from Trash",
+    "deleteDrafts": "Delete drafts",
     "done": "Done",
     "snooze": "Snooze",
     "star": "Star",

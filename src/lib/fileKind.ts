@@ -1,6 +1,7 @@
 /** Coarse file families the UI distinguishes (badge color, friendly label). */
 export type FileFamily =
   | "pdf"
+  | "ifc"
   | "doc"
   | "sheet"
   | "csv"
@@ -29,9 +30,10 @@ export function fileKind(filename: string | null, mimeType: string | null): File
   const mime = mimeType?.toLowerCase() ?? "";
   const pick = (family: FileFamily, label: string, color: string): FileKind => ({ family, label, color, ext });
   if (ext === "pdf" || mime.includes("pdf")) return pick("pdf", "PDF", "#e5484d");
+  if (ext === "ifc" || ext === "ifczip" || mime.includes("ifc")) return pick("ifc", "IFC", "#0c938b");
   if (["doc", "docx", "rtf", "odt"].includes(ext) || mime.includes("word")) return pick("doc", "DOC", "#2f6fed");
   if (ext === "csv" || ext === "tsv" || mime === "text/csv") return pick("csv", ext === "tsv" ? "TSV" : "CSV", "#1a9e5b");
-  if (["xls", "xlsx", "ods"].includes(ext) || mime.includes("sheet") || mime.includes("excel"))
+  if (["xls", "xlsx", "xlsb", "xlsm", "xltx", "xltm", "ods"].includes(ext) || mime.includes("sheet") || mime.includes("excel"))
     return pick("sheet", "XLS", "#1a9e5b");
   if (["ppt", "pptx", "ppsx", "odp"].includes(ext) || mime.includes("presentation") || mime.includes("powerpoint"))
     return pick("slides", "PPT", "#e8590c");

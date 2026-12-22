@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { call } from "../../../ipc/commands";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { clampZoom, currentPageIndex, stepZoom } from "../../../lib/viewer";
 import { EmptyState, IconButton, LoadingPage, Pill, PillDivider, Spinner, ViewerFallbackActions, ViewerIcon, ZoomLabel, useElementSize, useViewerKeys } from "./common";
@@ -24,7 +25,7 @@ interface PageSize {
  * of canvases. Zoom keeps the reading position; the thumbnail rail tracks the
  * current page.
  */
-export function PdfViewer({ base64 }: { base64: string }) {
+export function PdfViewer({ base64, attachmentId }: { base64?: string; attachmentId?: number }) {
   const { t } = useTranslation();
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [sizes, setSizes] = useState<PageSize[]>([]);
@@ -48,7 +49,11 @@ export function PdfViewer({ base64 }: { base64: string }) {
       const pdfjs = await import("pdfjs-dist");
       const worker = await import("pdfjs-dist/build/pdf.worker.min.mjs?url");
       pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
-      const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+      if (cancelled) return;
+      const bytes = attachmentId != null
+        ? new Uint8Array(await call("preview_binary", { attachmentId }))
+        : Uint8Array.from(atob(base64 ?? ""), (c) => c.charCodeAt(0));
+      if (cancelled) return;
       const task = pdfjs.getDocument({ data: bytes });
       held.task = task;
       const loaded = await task.promise;
@@ -57,8 +62,13 @@ export function PdfViewer({ base64 }: { base64: string }) {
       // be right from the first frame.
       const all: PageSize[] = [];
       for (let n = 1; n <= loaded.numPages; n++) {
+        if (cancelled) return;
         const vp = (await loaded.getPage(n)).getViewport({ scale: 1 });
         all.push({ w: vp.width, h: vp.height });
+        if (n === 1) {
+          setSizes(Array.from({length:loaded.numPages}, () => all[0]));
+          setDoc(loaded);
+        }
       }
       if (cancelled) return;
       setSizes(all);
@@ -70,7 +80,7 @@ export function PdfViewer({ base64 }: { base64: string }) {
       cancelled = true;
       void held.task?.destroy();
     };
-  }, [base64]);
+  }, [base64, attachmentId]);
 
   useElementSize(scrollerRef, (w, h) => setBox({ w, h }), doc);
 

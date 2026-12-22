@@ -125,7 +125,7 @@ export function LoadingPage() {
  * registry; return true from the handler to claim the key. Never sees keys
  * typed into inputs (page-number field) except Escape/Enter.
  */
-export function useViewerKeys(handler: (e: KeyboardEvent) => boolean) {
+export function useViewerKeys(handler: (e: KeyboardEvent) => boolean, capture = true) {
   const ref = useRef(handler);
   ref.current = handler;
   useEffect(() => {
@@ -137,9 +137,9 @@ export function useViewerKeys(handler: (e: KeyboardEvent) => boolean) {
         e.stopImmediatePropagation();
       }
     };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+    window.addEventListener("keydown", onKey, capture);
+    return () => window.removeEventListener("keydown", onKey, capture);
+  }, [capture]);
 }
 
 /** Size of an element, kept current with a ResizeObserver. Pass `remountKey`

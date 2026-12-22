@@ -48,13 +48,35 @@ beforeEach(() => {
   queryClient.clear();
   vi.mocked(call).mockReset();
   vi.mocked(call).mockResolvedValue({ actionIds: [1, 2] });
-  useUi.setState({ selection: [], openThreadId: null, toasts: [], lastUndo: null });
+  useUi.setState({ view: "inbox", selection: [], openThreadId: null, toasts: [], lastUndo: null });
 });
 
 afterEach(() => queryClient.clear());
 
+describe("filing commands by mailbox view", () => {
+  it("ignores archive while viewing a draft thread, without navigating or offering Undo", () => {
+    useUi.setState({ view: "drafts", openThreadId: 123 });
+    buildCommandContext().act("archive");
+    expect(call).not.toHaveBeenCalled();
+    expect(useUi.getState().openThreadId).toBe(123);
+    expect(useUi.getState().lastUndo).toBeNull();
+  });
+
+  it("restricts Move from Trash to the restore command and only offers Undo after acceptance", async () => {
+    useUi.setState({ view: "trash", openThreadId: 123 });
+    vi.mocked(call).mockRejectedValueOnce(new Error("Move not available"));
+    buildCommandContext().act("move", { targetFolderId: 42 });
+    expect(call).toHaveBeenCalledWith("perform_action", {
+      args: { kind: "restore", threadIds: [123], params: { targetFolderId: 42 } },
+    });
+    await vi.waitFor(() => expect(useUi.getState().toasts.some((toast) => toast.kind === "error")).toBe(true));
+    expect(useUi.getState().openThreadId).toBe(123);
+    expect(useUi.getState().lastUndo).toBeNull();
+  });
+});
+
 describe("trash destination caches", () => {
-  it.each(["spam", "move"] as const)("waits for authoritative membership for %s", async (kind) => {
+  it.each(["spam", "move", "restore"] as const)("waits for authoritative membership for %s", async (kind) => {
     const data = { pages: [{ threads: [thread(1)], nextCursor: null }], pageParams: [null] };
     const keys = [
       ["threads", "all", null, 1, null, null],

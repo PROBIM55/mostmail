@@ -5,9 +5,17 @@ All notable changes to Comail are listed here. Releases follow
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Installers for every release are on the
-[releases page](https://github.com/NextOSP/comail/releases).
+[releases page](https://github.com/PROBIM55/mostmail/releases).
 
 ## [Unreleased]
+
+### MostMail 0.2.46
+
+- В Windows можно подключить корпоративный Exchange через EWS или ActiveSync. У каждого ящика свое подключение, папки, адресная книга и очередь скачивания вложений.
+- Добавлены просмотр IFC и IFCZIP, переключение листов больших книг Excel, поиск по ячейкам и частичная отрисовка таблиц. Для PDF ускорен показ первой страницы.
+- При отправке писем сохраняется оформление вставленных таблиц и списков. В чате отображается форматированный ответ без повторения всей цитаты.
+- Исправлено удаление черновиков в цепочке. Из корзины можно восстановить письма в исходную или выбранную папку того же аккаунта.
+- Предпросмотр соседних файлов и миниатюры больше не запускают загрузку вложений. При пересылке файлы включаются по выбору пользователя.
 
 ## MostMail 0.2.45 Preview 2 — 2026-11-27
 

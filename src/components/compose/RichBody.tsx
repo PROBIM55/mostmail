@@ -10,6 +10,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { captureOutsideSelection } from "../../lib/selection";
 import { stripFormatting, textToHtml } from "../../lib/richtext";
+import { outgoingHtml } from "../../lib/outgoingHtml";
 import { activeMention } from "../../lib/mentions";
 import { SIGNATURE_CLASS } from "../../lib/signatures";
 import { addressName, IS_MAC } from "../../lib/format";
@@ -903,6 +904,35 @@ export const RichBody = forwardRef<
             return;
           }
           pastePlainRef.current = false;
+          // Excel puts both a bitmap and an HTML table on the clipboard.
+          // Prefer the editable cells, including spans and the Office styles.
+          const rich = e.clipboardData?.getData("text/html") ?? "";
+          if (rich && /<(?:table|ul|ol|p|div|b|strong|span|i|em|font)\b/i.test(rich)) {
+            const clean = outgoingHtml(rich, true);
+            if (clean && (/<table\b/i.test(clean) || clean.replace(/<[^>]*>/g,"").trim())) {
+              e.preventDefault();
+              if (!document.execCommand("insertHTML", false, clean)) {
+                const sel = document.getSelection();
+                const range = sel?.rangeCount ? sel.getRangeAt(0) : null;
+                if (sel && range && elRef.current?.contains(range.commonAncestorContainer)) {
+                  const fragment = range.createContextualFragment(clean);
+                  const last = fragment.lastChild;
+                  range.deleteContents();
+                  range.insertNode(fragment);
+                  if (last) {
+                    range.setStartAfter(last);
+                    range.collapse(true);
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                  }
+                } else {
+                  elRef.current?.insertAdjacentHTML("beforeend", clean);
+                }
+              }
+              emit();
+              return;
+            }
+          }
           // Pasted images (screenshots) land inline.
           const item = [...(e.clipboardData?.items ?? [])].find((i) =>
             i.type.startsWith("image/"),

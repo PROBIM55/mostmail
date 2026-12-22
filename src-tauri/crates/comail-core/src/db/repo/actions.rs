@@ -224,6 +224,19 @@ pub fn bump_attempt(conn: &Connection, id: i64, retry_at: i64, error: &str) -> R
 /// uses this to avoid re-linking the old server copy to a row already moved
 /// locally while the queued IMAP command is waiting to run.
 pub fn has_active_move_from(conn: &Connection, message_id: i64, folder_id: i64) -> Result<bool> {
+    has_active_move(conn, message_id, "srcFolderId", folder_id)
+}
+
+pub fn has_active_move_to(conn: &Connection, message_id: i64, folder_id: i64) -> Result<bool> {
+    has_active_move(conn, message_id, "targetFolderId", folder_id)
+}
+
+fn has_active_move(
+    conn: &Connection,
+    message_id: i64,
+    folder_field: &str,
+    folder_id: i64,
+) -> Result<bool> {
     let mut stmt = conn.prepare(
         "SELECT payload FROM pending_actions
          WHERE message_id = ?1
@@ -233,7 +246,7 @@ pub fn has_active_move_from(conn: &Connection, message_id: i64, folder_id: i64) 
     let payloads = stmt.query_map(params![message_id], |row| row.get::<_, String>(0))?;
     for payload in payloads {
         let payload: serde_json::Value = serde_json::from_str(&payload?)?;
-        if payload["srcFolderId"].as_i64() == Some(folder_id) {
+        if payload[folder_field].as_i64() == Some(folder_id) {
             return Ok(true);
         }
     }

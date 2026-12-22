@@ -27,6 +27,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r bridge/requirements.txt "pyinstaller>=6.14,<7"
+      - run: python bridge/run_tests.py
+      - run: ./scripts/build-exchange.ps1
+        shell: pwsh
       - run: pnpm install --frozen-lockfile
       - run: pnpm tauri build --bundles nsis
       - name: Check and hash the installer

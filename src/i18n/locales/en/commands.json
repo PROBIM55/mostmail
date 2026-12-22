@@ -111,6 +111,7 @@
     "markedDone": "Marked done",
     "movedToInbox": "Moved to inbox",
     "movedToTrash": "Moved to trash",
+    "restoredFromTrash": "Restored from Trash",
     "markedAsSpam": "Marked as spam",
     "notSpam": "Not spam",
     "snoozed": "Snoozed",

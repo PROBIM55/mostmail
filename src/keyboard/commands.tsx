@@ -379,7 +379,7 @@ export const ALL_COMMANDS: Command[] = [
     aliases: ["archive", "done", "e"],
     keys: ["e"],
     section: "Triage",
-    when: listOrConvo,
+    when: (ctx) => listOrConvo(ctx) && ctx.ui.view !== "drafts" && ctx.ui.view !== "trash",
     run: (ctx) => ctx.act("archive"),
   },
   {
@@ -388,8 +388,17 @@ export const ALL_COMMANDS: Command[] = [
     aliases: ["unarchive", "not done", "move to inbox"],
     keys: ["shift+e"],
     section: "Triage",
-    when: listOrConvo,
+    when: (ctx) => listOrConvo(ctx) && ctx.ui.view !== "drafts" && ctx.ui.view !== "trash",
     run: (ctx) => ctx.act("unarchive"),
+  },
+  {
+    id: "restore-from-trash",
+    titleKey: "common:action.restoreFromTrash",
+    aliases: ["restore", "recover", "восстановить", "вернуть из корзины"],
+    keys: ["shift+e"],
+    section: "Triage",
+    when: (ctx) => listOrConvo(ctx) && ctx.ui.view === "trash",
+    run: (ctx) => ctx.act("restore"),
   },
   {
     id: "snooze",
@@ -421,7 +430,12 @@ export const ALL_COMMANDS: Command[] = [
   {
     id: "trash",
     titleKey: "commands:title.moveToTrash",
-    title: () => useUi.getState().view === "trash" ? i18n.t("common:permanentDelete.title") : i18n.t("commands:title.moveToTrash"),
+    title: () => {
+      const { view } = useUi.getState();
+      if (view === "trash") return i18n.t("common:permanentDelete.title");
+      if (view === "drafts") return i18n.t("common:action.deleteDrafts");
+      return i18n.t("commands:title.moveToTrash");
+    },
     aliases: ["delete", "remove"],
     keys: ["#"],
     section: "Triage",
@@ -498,7 +512,7 @@ export const ALL_COMMANDS: Command[] = [
     aliases: ["move", "folder", "v"],
     keys: ["v"],
     section: "Triage",
-    when: (ctx) => noPanel(ctx) && ctx.hasTargets,
+    when: (ctx) => noPanel(ctx) && ctx.hasTargets && ctx.ui.view !== "drafts",
     run: (ctx) => ctx.openMove(),
   },
   {

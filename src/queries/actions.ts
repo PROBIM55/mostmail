@@ -14,7 +14,7 @@ import { queryClient } from "./client";
 import { notifyPermanentDeleteQueued, refreshPermanentDeleteQueries } from "./permanentDelete";
 
 /** Action kinds that remove the thread from most views. */
-const REMOVAL_KINDS: ActionKind[] = ["archive", "unarchive", "trash", "spam", "not_spam", "snooze", "unsnooze", "move"];
+const REMOVAL_KINDS: ActionKind[] = ["archive", "unarchive", "trash", "restore", "spam", "not_spam", "snooze", "unsnooze", "move"];
 
 function patchSummary(
   s: ThreadSummary,
@@ -54,15 +54,15 @@ export function applyOptimistic(
   params?: { wakeAt?: number; labelId?: number },
 ) {
   const ids = new Set(threadIds);
-  // Spam may leave reply drafts (including local-only drafts); Move may keep
+  // Filing may leave reply drafts. Move and Restore may keep
   // the thread in this view or target an already cached destination. Membership
   // cannot be inferred from summaries. Reconcile these actions from the backend
   // rather than optimistically removing rows and making them bounce back.
-  const removes = REMOVAL_KINDS.includes(kind) && kind !== "spam" && kind !== "move";
+  const removes = REMOVAL_KINDS.includes(kind) && kind !== "spam" && kind !== "move" && kind !== "restore";
 
   for (const [key] of queryClient.getQueriesData({ queryKey: ["threads"] })) {
     // Destination lists must not animate an existing item out and back in.
-    const removesFromView = removes && !(kind === "trash" && key[1] === "trash");
+    const removesFromView = removes && key[1] !== "drafts" && !(kind === "trash" && key[1] === "trash");
     queryClient.setQueryData<InfiniteData<ThreadPage>>(key, (data) => {
       if (!data) return data;
       return {
@@ -118,14 +118,14 @@ export function performThreadAction(
   kind: ActionKind,
   threadIds: number[],
   params?: { wakeAt?: number; targetFolderId?: number; labelId?: number },
-): Promise<void> {
+): Promise<boolean> {
   if (kind === "delete_permanently") {
     useUi.getState().set({ permanentDeleteTarget: [...threadIds] });
-    return Promise.resolve();
+    return Promise.resolve(false);
   }
   applyOptimistic(kind, threadIds, params);
   return call("perform_action", { args: { kind, threadIds, params } })
-    .then(() => {
+    .then(({ actionIds }) => {
       // reconcile in the background: labels/counts may have shifted, and
       // operator filters (is:unread, in:...) must re-apply on the backend
       if (REMOVAL_KINDS.includes(kind)) {
@@ -134,6 +134,7 @@ export function performThreadAction(
         void queryClient.invalidateQueries({ queryKey: ["unreadCounts"] });
         void queryClient.invalidateQueries({ queryKey: ["search"] });
       }
+      return kind !== "restore" || actionIds.length > 0;
     })
     .catch((err: unknown) => {
       useUi.getState().pushToast({
@@ -141,6 +142,7 @@ export function performThreadAction(
         message: i18n.t("commands:actionFailed", { detail: errorMessage(err) }),
       });
       refetchLists();
+      return false;
     });
 }
 

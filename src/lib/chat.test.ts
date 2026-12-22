@@ -1,11 +1,19 @@
 import { describe, expect, it } from "vitest";
 import type { MessageDetail } from "../ipc/types";
-import { chatContent, replyParents } from "./chat";
+import { chatContent, chatHtmlFragment, replyParents } from "./chat";
 
 const message = (id: number, extras: Partial<MessageDetail> = {}) =>
   ({id,accountId:1,internetMessageId:String(id),snippet:"",...extras}) as MessageDetail;
 
 describe("chat view", () => {
+  it("shows only the new formatted reply and defers inline images", () => {
+    const table = '<table><tr><td colspan="2">Смета</td></tr></table>';
+    expect(chatHtmlFragment(table + '<img src="cid:test"><blockquote>old</blockquote>', true)).toBe(table);
+    expect(chatHtmlFragment(table, false)).toBe(table);
+    expect(chatHtmlFragment("<p>Текст</p><blockquote>" + table + "</blockquote>", true)).toBe("");
+    expect(chatHtmlFragment('<table role="presentation"><tr><td>Layout</td></tr></table>', false)).toBe("");
+    expect(chatHtmlFragment("<b>Итог</b>", true)).toBe("<b>Итог</b>");
+  });
   it("links both branches to their explicit parent, even when another reply is closer", () => {
     const messages = [message(1),message(2,{replyParentMid:"1"}),message(3,{replyParentMid:"1"}),message(4,{replyParentMid:"unavailable"})];
     expect([...replyParents(messages)].map(([child,parent])=>[child,parent.id])).toEqual([[2,1],[3,1]]);

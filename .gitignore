@@ -43,3 +43,13 @@ src-tauri/.cargo/config.toml
 
 # Embedding model weights (~130MB): downloaded on demand at runtime, never committed
 src-tauri/resources/models/
+
+# Generated Exchange sidecar, test runtime and Python bytecode
+src-tauri/resources/exchange/MostMailExchange/
+bridge/__pycache__/
+bridge/.venv/
+*.pem
+*.der
+*.dpapi.*
+*.sqlite3-*
+*.ready

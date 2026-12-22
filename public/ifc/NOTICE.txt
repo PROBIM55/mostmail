@@ -1,0 +1,12 @@
+MostMail IFC preview, local browser distribution
+
+web-ifc-api.js and web-ifc.wasm, web-ifc 0.0.81, browser distribution (comment whitespace normalized)
+Copyright That Open Company and contributors, Mozilla Public License 2.0 (LICENSE.md)
+Corresponding source: https://github.com/ThatOpen/engine_web-ifc/tree/43189a7d65cd6e471d3fb674939dd1844ee46ac6
+Distribution: https://registry.npmjs.org/web-ifc/-/web-ifc-0.0.81.tgz
+SHA512 (base64): 1RV6EGpny6im7USgSXMn0HYavy4VCNZCp9UV+zfy1xffku3OBLL5DxQR475HMgs1CCfMvxG41dqGtQYAkGS5lw==
+
+three.module.js and OrbitControls.js, Three.js 0.140.2
+MIT (THREE-LICENSE.txt), https://github.com/mrdoob/three.js
+Indentation and final blank lines normalized. OrbitControls imports the local copy of three.module.js.
+Only the packaged local files are used at runtime.

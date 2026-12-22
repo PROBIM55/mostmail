@@ -1,6 +1,19 @@
 import type { MessageDetail } from "../ipc/types";
 import { splitQuotedHtml, splitQuotedTail } from "./quotes";
 import { htmlToText } from "./richtext";
+import { stripSignature } from "./signatures";
+
+/** Keep structured content without an iframe for each plain mail or a second
+ * copy of the quoted thread. Inline media stays behind the original button. */
+export function chatHtmlFragment(html: string | null | undefined, mine: boolean) {
+  if (!html || html.length > 1_500_000) return "";
+  const [part] = splitQuotedHtml(stripSignature(html));
+  const structured = /<(?:[ou]l|table(?![^>]*\brole\s*=\s*["']?presentation))\b/i.test(part);
+  const styled = /<(?:b|strong|i|em|u|h[1-6]|s|strike|del)\b|font-weight:\s*(bold|[6-9]00)|font-style:\s*italic|text-decoration(?:-line)?:\s*(?:underline|line-through)|background-color:/i.test(part);
+  if (!structured && !(mine && styled)) return "";
+  const fragment = part.replace(/<img\b[^>]*>/gi, "");
+  return fragment.replace(/<[^>]*>/g, "").trim() ? fragment : "";
+}
 
 // Require the second header on another line. A sentence that happens to start
 // with "From:" is not enough evidence to hide the rest of a message.

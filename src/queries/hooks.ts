@@ -131,17 +131,31 @@ export function useThread(threadId: number | null) {
   });
 }
 
-export function useReaderBody(message: MessageDetail | null, enabled: boolean) {
+export function useReaderBody(message: MessageDetail | null, enabled: boolean, loadImages = false) {
   return useQuery({
-    queryKey: ["message-body", message?.threadId, message?.id],
-    queryFn: () => call("get_body", { messageId: message!.id, reader: true }),
+    queryKey: ["message-body", message?.threadId, message?.id, loadImages],
+    queryFn: () => call("get_body", { messageId: message!.id, reader: true, loadImages }),
     enabled: message != null && enabled,
+    refetchInterval: (query) => {
+      const state = query.state.data?.bodyState;
+      return state === "none" || state === "fetching" ? 15_000 : false;
+    },
     staleTime: THREAD_STALE_MS,
     gcTime: 2 * THREAD_STALE_MS,
   });
 }
 
-// Preview payloads can be tens of MB (base64 PDFs), so they don't linger long
+export function useChatHtml(message: MessageDetail, enabled: boolean) {
+  return useQuery({
+    queryKey: ["message-body", message.threadId, message.id, "chat-html"],
+    queryFn: () => call("chat_html", { messageId: message.id }),
+    enabled,
+    staleTime: Infinity,
+    gcTime: 60_000,
+  });
+}
+
+// Large document grids and images should not linger long
 // once the viewer moves on; attachments are immutable so they never go stale.
 const PREVIEW_GC_MS = 60_000;
 
@@ -156,11 +170,6 @@ const previewQuery = (attachmentId: number) => ({
 /** Safe preview payload for one attachment (see comail-core/src/preview.rs). */
 export function useAttachmentPreview(attachmentId: number | null, enabled = true) {
   return useQuery({ ...previewQuery(attachmentId ?? -1), enabled: enabled && attachmentId != null });
-}
-
-/** Warm a neighbouring attachment so paging through the viewer feels instant. */
-export function prefetchAttachmentPreview(attachmentId: number) {
-  void queryClient.prefetchQuery(previewQuery(attachmentId));
 }
 
 /** Warm the thread cache (hover intent, keyboard selection) so opening it

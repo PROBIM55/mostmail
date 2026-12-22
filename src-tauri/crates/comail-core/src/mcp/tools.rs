@@ -287,7 +287,7 @@ fn defs() -> Vec<ToolDef> {
             name: "modify_threads",
             title: "Organize threads",
             description: "Apply an action to threads: archive, unarchive, mark_read, mark_unread, \
-                star, unstar, trash, spam, not_spam, move (folder_id), snooze (snooze_until), \
+                star, unstar, trash, restore (Trash messages only, optional folder_id), spam, not_spam, move (folder_id), snooze (snooze_until), \
                 unsnooze, add_label / remove_label (label_id). delete_permanently irreversibly deletes only messages currently in Trash, preserving other messages in the thread. Needs a separate permanent-deletion permission in comail Settings; only use when the user explicitly requests permanent deletion. Returns queued action_ids; poll deletion_status for remote completion.",
             group: Group::Actions,
             destructive: true,
@@ -295,7 +295,7 @@ fn defs() -> Vec<ToolDef> {
                 "type": "object",
                 "properties": {
                     "thread_ids": { "type": "array", "items": { "type": "integer" } },
-                    "action": { "type": "string", "enum": ["archive", "unarchive", "mark_read", "mark_unread", "star", "unstar", "trash", "delete_permanently", "spam", "not_spam", "move", "snooze", "unsnooze", "add_label", "remove_label"] },
+                    "action": { "type": "string", "enum": ["archive", "unarchive", "mark_read", "mark_unread", "star", "unstar", "trash", "restore", "delete_permanently", "spam", "not_spam", "move", "snooze", "unsnooze", "add_label", "remove_label"] },
                     "label_id": { "type": "integer" },
                     "folder_id": { "type": "integer" },
                     "snooze_until": { "type": "string", "description": "ISO 8601 time to wake the thread." }

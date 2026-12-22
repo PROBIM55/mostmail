@@ -26,6 +26,8 @@ interface Preset {
 }
 
 const PRESETS = {
+  ews: { imapHost: "", imapPort: 993, smtpHost: "", smtpPort: 587 },
+  eas: { imapHost: "", imapPort: 993, smtpHost: "", smtpPort: 587 },
   gmail: {
     imapHost: "imap.gmail.com",
     imapPort: 993,
@@ -213,6 +215,8 @@ export function ImapForm({
   const [error, setError] = useState<string | null>(null);
 
   const isCustom = preset === "custom";
+  const isExchange = preset === "ews" || preset === "eas";
+  const [exchangeServer, setExchangeServer] = useState("");
   const showServers = isCustom || editServers;
   const domain = email.split("@")[1]?.trim().toLowerCase() || "";
   const imapGuess = isCustom && domain ? `imap.${domain}` : "";
@@ -225,6 +229,7 @@ export function ImapForm({
   const applyPreset = (key: PresetKey) => {
     if (key === preset) return;
     setPreset(key);
+    setExchangeServer("");
     setEditServers(false);
     setError(null);
     setPassword("");
@@ -253,7 +258,15 @@ export function ImapForm({
     setError(null);
     setBusy(true);
     try {
-      await call("add_account_password", { args });
+      if (preset === "ews" || preset === "eas") {
+        await call("add_exchange_account", { args: {
+          protocol: preset, server: exchangeServer.trim(), email: args.email,
+          username: username.trim() || args.email, password, displayName: args.displayName,
+        } });
+        await queryClient.invalidateQueries({ queryKey: ["mostmail-status"] });
+      } else {
+        await call("add_account_password", { args });
+      }
       await queryClient.invalidateQueries({ queryKey: ["accounts"] });
       useUi
         .getState()
@@ -324,7 +337,17 @@ export function ImapForm({
         </Field>
       </div>
 
-      {showServers ? (
+      {isExchange ? (
+        <div className="flex flex-col gap-3 rounded-control border border-hairline bg-bg0/60 p-3">
+          <Field label={t("onboarding:exchangeServer")}>
+            <Input value={exchangeServer} onChange={setExchangeServer} placeholder="https://mail.example.org" />
+          </Field>
+          <Field label={t("onboarding:field.login")}>
+            <Input value={username} onChange={setUsername} placeholder={email || "DOMAIN\\user"} />
+          </Field>
+          <p className="text-xs text-ink-muted">{t("onboarding:exchangeHint")}</p>
+        </div>
+      ) : showServers ? (
         <div className="flex flex-col gap-3 rounded-control border border-hairline bg-bg0/60 p-3">
           <Field label={t("onboarding:field.login")}>
             <Input value={username} onChange={setUsername} placeholder={email || t("onboarding:placeholder.email")} />
@@ -390,8 +413,7 @@ export function ImapForm({
             busy || oauth.busy != null || !validPorts ||
             !email.trim() ||
             !password ||
-            !imapEffective ||
-            !smtpEffective
+            (isExchange ? !exchangeServer.trim() : !imapEffective || !smtpEffective)
           }
         >
           {busy ? t("onboarding:testingConnection") : t("onboarding:connect")}

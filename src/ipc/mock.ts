@@ -2073,6 +2073,11 @@ function performAction(args: PerformActionArgs): ActionResult {
         t.folder = "trash";
         t.snoozedUntil = null;
         break;
+      case "restore":
+        if (t.folder === "trash") {
+          t.folder = t.messages.every((m) => m.isOutgoing) ? "sent" : "inbox";
+        }
+        break;
       case "spam":
         t.folder = "spam";
         break;
@@ -2840,6 +2845,7 @@ export async function mockInvoke(
 ): Promise<unknown> {
   const a = (args ?? {}) as Record<string, unknown>;
   switch (cmd) {
+    case "mostmail_status": return [];
     case "list_accounts":
       return delay(accounts.map((x) => ({ ...x })));
 
@@ -2863,6 +2869,7 @@ export async function mockInvoke(
       return delay<ConnectionTestResult>({ ok: true, error: null }, 700);
     }
 
+    case "add_exchange_account":
     case "add_account_password": {
       const t = (a.args ?? {}) as AddPasswordAccountArgs;
       const acc: Account = {
@@ -2948,9 +2955,11 @@ export async function mockInvoke(
       });
     }
 
+    case "chat_html":
     case "get_body": {
       for (const t of threads) {
         const m = t.messages.find((x) => x.id === a.messageId);
+        if (m && cmd === "chat_html") return delay(toDetail(m).htmlBody ?? null);
         if (m) return delay(toDetail(m));
       }
       throw new Error(`Message ${a.messageId} not found`);

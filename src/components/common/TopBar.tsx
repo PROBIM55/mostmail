@@ -5,10 +5,11 @@ import { errorMessage } from "../../ipc/errors";
 import { accountLabel, MOD_LABEL } from "../../lib/format";
 import { syncNowAndRefresh, useManualSyncBusy } from "../../lib/syncNow";
 import { aggregateSyncStatuses } from "../../lib/syncStatus";
+import { buildCommandContext } from "../../keyboard/context";
 import { displayShortcut } from "../../keyboard/registry";
 import { useAccounts, useFolders, useSettings } from "../../queries/hooks";
 import { useUi } from "../../stores/ui";
-import { IconButton } from "../ui/Button";
+import { Button, IconButton } from "../ui/Button";
 import { SyncControl } from "./SyncControl";
 
 export function TopBar() {
@@ -17,6 +18,7 @@ export function TopBar() {
   const folderFilter = useUi((s) => s.folderFilter);
   const calendarScreen = useUi((s) => s.calendarScreen);
   const searchOpen = useUi((s) => s.searchOpen);
+  const openThreadId = useUi((s) => s.openThreadId);
   const offline = useUi((s) => s.offline);
   const syncStatuses = useUi((s) => s.syncStatuses);
   const keySequence = useUi((s) => s.keySequence);
@@ -76,6 +78,12 @@ export function TopBar() {
       )}
 
       <div className="grow" />
+
+      {view === "trash" && !searchOpen && !calendarScreen && openThreadId != null && (
+        <Button variant="secondary" size="sm" onClick={() => buildCommandContext([openThreadId]).act("restore")}>
+          {t("common:action.restoreFromTrash")}
+        </Button>
+      )}
 
       {offline && (
         <span className="co-chip !border-transparent !bg-bg2 !text-ink-muted text-xs">

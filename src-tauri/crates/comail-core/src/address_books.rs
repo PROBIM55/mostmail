@@ -85,7 +85,7 @@ async fn bridge_contacts(account: &AccountConfig, query: &str) -> Result<Vec<Add
         .build()
         .map_err(http_error("MostMail address book connection failed"))?;
     let response = client
-        .get("https://127.0.0.1:17994/contacts")
+        .get("https://127.0.0.1:27994/contacts")
         .query(&[("q", query)])
         .basic_auth(&account.username, Some(password))
         .send()

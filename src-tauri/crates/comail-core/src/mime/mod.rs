@@ -106,7 +106,7 @@ pub struct PlannedTextSection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlannedAttachment {
-    /// Numeric IMAP BODY section, for example `2` or `3.1`.
+    /// Numeric IMAP BODY section or an opaque exchange: descriptor key.
     pub section: String,
     pub filename: Option<String>,
     pub mime_type: String,
@@ -1167,6 +1167,8 @@ static SANITIZER: Lazy<ammonia::Builder<'static>> = Lazy::new(|| {
     ])
     .add_tag_attributes("img", ["src", "alt", "width", "height"])
     .add_tag_attributes("font", ["face", "size", "color"])
+    .add_tag_attributes("td", ["colspan", "rowspan"])
+    .add_tag_attributes("th", ["colspan", "rowspan"])
     .add_tag_attributes("a", ["href", "title"])
     // The composer's signature block (src/lib/signatures.ts) must survive a
     // draft round-trip so switching signature swaps it instead of appending.
@@ -1780,6 +1782,11 @@ pub fn build_message_with_id(
     let mut body = match out.body_html.filter(|h| !h.trim().is_empty()) {
         Some(html) => {
             let (html, inline_images) = extract_data_uri_images(html);
+            // Editor CSS does not travel with an email. Keep a readable base
+            // style even for unwrapped text nodes and clients ignoring <head>.
+            let html = format!(
+                r#"<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0"><div style="font-family:Calibri,Arial,sans-serif;font-size:11pt;line-height:1.4">{html}</div></body></html>"#
+            );
             let html_part = MimePart::new("text/html", BodyPart::Text(html.into()));
             let html_part = if inline_images.is_empty() {
                 html_part
@@ -1972,6 +1979,25 @@ mod tests {
             references: &[],
             message_id_domain: "example.com",
             attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn rich_reply_survives_wire_and_sanitizer() {
+        let html = r#"<table style="border-collapse:collapse"><tr><td colspan="2" style="border:1px solid #becad4;padding:4px 8px"><b>Таблица</b></td></tr></table><ol><li>Проверка</li></ol>"#;
+        let (_, raw) = build_message(&outgoing("Таблица", Some(html))).unwrap();
+        let parsed = parse_message(&raw).unwrap();
+        let rich = parsed.html.unwrap();
+        for marker in [
+            "Calibri,Arial,sans-serif",
+            "11pt",
+            "<table",
+            "colspan=\"2\"",
+            "border:1px",
+            "<b>Таблица</b>",
+            "<li>Проверка</li>",
+        ] {
+            assert!(rich.contains(marker), "lost {marker}");
         }
     }
 

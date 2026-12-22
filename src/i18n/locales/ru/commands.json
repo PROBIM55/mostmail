@@ -111,6 +111,7 @@
     "markedDone": "В архиве",
     "movedToInbox": "Перемещено во входящие",
     "movedToTrash": "Перемещено в корзину",
+    "restoredFromTrash": "Возвращено из корзины",
     "markedAsSpam": "Отмечено как спам",
     "notSpam": "Не спам",
     "snoozed": "Отложено",

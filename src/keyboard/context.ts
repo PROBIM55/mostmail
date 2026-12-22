@@ -30,6 +30,7 @@ const ACTION_LABEL_KEY: Partial<Record<ActionKind, string>> = {
   archive: "commands:actionLabel.markedDone",
   unarchive: "commands:actionLabel.movedToInbox",
   trash: "commands:actionLabel.movedToTrash",
+  restore: "commands:actionLabel.restoredFromTrash",
   spam: "commands:actionLabel.markedAsSpam",
   not_spam: "commands:actionLabel.notSpam",
   snooze: "commands:actionLabel.snoozed",
@@ -165,12 +166,14 @@ export function buildCommandContext(targetsOverride?: number[]): CommandCtx {
 
   const act: CommandCtx["act"] = (kind, params, labelOverride) => {
     if (targets.length === 0) return;
+    if (ui.view === "drafts" && ["archive", "unarchive", "move", "spam", "not_spam"].includes(kind)) return;
+    if (ui.view === "trash" && kind === "move") kind = "restore";
+    if (ui.view === "trash" && (kind === "archive" || kind === "unarchive")) return;
     if (kind === "delete_permanently" || (kind === "trash" && ui.view === "trash")) {
       useUi.getState().set({ permanentDeleteTarget: [...targets] });
       return;
     }
-    const advancing = ADVANCING.includes(kind);
-    if (advancing) {
+    const advance = () => {
       const autoAdvance =
         queryClient.getQueryData<Settings>(["settings"])?.autoAdvance !== false;
       if (!autoAdvance && ui.openThreadId != null) {
@@ -178,7 +181,8 @@ export function buildCommandContext(targetsOverride?: number[]): CommandCtx {
         useUi.getState().openThread(null);
       }
       advanceAfter(targets);
-    }
+    };
+    if (ADVANCING.includes(kind)) advance();
     // In Drafts, trash means "delete these drafts": the thread they reply to
     // stays put instead of going to Trash with them.
     if (kind === "trash" && ui.view === "drafts") {
@@ -199,21 +203,32 @@ export function buildCommandContext(targetsOverride?: number[]): CommandCtx {
         );
       return;
     }
-    void performThreadAction(kind, targets, params);
+    const action = performThreadAction(kind, targets, params);
     if (ui.selection.length > 0) ui.clearSelection();
 
     const labelKey = ACTION_LABEL_KEY[kind];
     const label = labelOverride ?? (labelKey ? i18n.t(labelKey) : undefined);
     if (label) {
-      const n = targets.length;
-      const labelWithCount = n > 1 ? `${label} (${n})` : label;
-      useUi.getState().set({ lastUndo: { type: "action", label } });
-      useUi.getState().pushToast({
-        kind: "info",
-        message: i18n.t("common:undoSuffix", { label: labelWithCount }),
-        actionLabel: i18n.t("common:action.undo"),
-        onAction: () => void doUndo(),
-      });
+      const showUndo = () => {
+        const n = targets.length;
+        const labelWithCount = n > 1 ? `${label} (${n})` : label;
+        useUi.getState().set({ lastUndo: { type: "action", label } });
+        useUi.getState().pushToast({
+          kind: "info",
+          message: i18n.t("common:undoSuffix", { label: labelWithCount }),
+          actionLabel: i18n.t("common:action.undo"),
+          onAction: () => void doUndo(),
+        });
+      };
+      if (kind === "restore") {
+        void action.then((restored) => {
+          if (!restored) return;
+          const current = useUi.getState();
+          if (current.view === "trash" && current.openThreadId === ui.openThreadId
+              && current.selectedThreadId === ui.selectedThreadId) advance();
+          showUndo();
+        });
+      } else showUndo();
     }
   };
 
@@ -583,7 +598,7 @@ export function buildCommandContext(targetsOverride?: number[]): CommandCtx {
       if (targets.length > 0) useUi.getState().set({ snoozeTarget: targets });
     },
     openMove: () => {
-      if (targets.length > 0) useUi.getState().set({ moveTarget: targets });
+      if (ui.view !== "drafts" && targets.length > 0) useUi.getState().set({ moveTarget: targets });
     },
     openLabel: () => {
       if (targets.length > 0) useUi.getState().set({ labelTarget: targets });

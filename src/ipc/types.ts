@@ -89,6 +89,9 @@ export interface SheetPreview {
 export type AttachmentPreview =
   | { kind: "image"; dataUri: string }
   | { kind: "pdf"; base64: string }
+  | { kind: "pdfFile" }
+  | { kind: "ifc" }
+  | { kind: "workbook"; names: string[]; sheet: SheetPreview; index: number; limited: boolean }
   | { kind: "html"; html: string }
   | { kind: "sheet"; sheets: SheetPreview[] }
   | { kind: "slides"; slides: { lines: string[] }[] }
@@ -172,6 +175,7 @@ export type ActionKind =
   | "archive"
   | "unarchive"
   | "trash"
+  | "restore"
   | "delete_permanently"
   | "spam"
   | "not_spam"
@@ -184,7 +188,7 @@ export type ActionKind =
 export interface PerformActionArgs {
   kind: ActionKind;
   threadIds: number[];
-  /** snooze: wakeAt (ms epoch). move: targetFolderId. add/remove_label: labelId. */
+  /** snooze: wakeAt (ms epoch). move/restore: targetFolderId. add/remove_label: labelId. */
   params?: { wakeAt?: number; targetFolderId?: number; labelId?: number };
 }
 
@@ -1074,7 +1078,12 @@ export interface McpInstallResult {
 // ---------- Command signatures ----------
 
 export interface Commands {
+  mostmail_status(args: Record<string, never>): Promise<{account: string; ready: boolean; error: string | null; checkedAt: string; bodyDelayed?: boolean}[]>;
   list_accounts(args: Record<string, never>): Promise<Account[]>;
+  add_exchange_account(args: { args: {
+    protocol: "ews" | "eas"; email: string; displayName: string | null;
+    username: string; password: string; server: string;
+  } }): Promise<Account>;
   add_account_password(args: {
     args: AddPasswordAccountArgs;
   }): Promise<Account>;
@@ -1097,7 +1106,8 @@ export interface Commands {
     limit?: number;
   }): Promise<ThreadPage>;
   get_thread(args: { threadId: number; reader?: boolean }): Promise<ThreadDetail>;
-  get_body(args: { messageId: number; reader?: boolean }): Promise<MessageDetail>;
+  get_body(args: { messageId: number; reader?: boolean; loadImages?: boolean }): Promise<MessageDetail>;
+  chat_html(args: { messageId: number }): Promise<string | null>;
   /** Newest message of the thread that can be unsubscribed from, or null when
    *  the thread really offers none. Recovers the header from the cached raw
    *  message for mail synced before it was fetched. */
@@ -1119,7 +1129,9 @@ export interface Commands {
   /** Converts the attachment to a safe in-app preview payload. */
   preview_attachment(args: {
     attachmentId: number;
+    sheetIndex?: number;
   }): Promise<AttachmentPreview>;
+  preview_binary(args: { attachmentId: number }): Promise<ArrayBuffer | number[]>;
   list_folders(args: { accountId?: number | null }): Promise<FolderInfo[]>;
 
   perform_action(args: { args: PerformActionArgs }): Promise<ActionResult>;

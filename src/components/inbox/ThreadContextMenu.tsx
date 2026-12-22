@@ -12,7 +12,9 @@ import { MenuDivider as Divider, MenuItem as Item, Popover } from "../ui/Menu";
 export function ThreadContextMenu() {
   const { t } = useTranslation();
   const menu = useUi((s) => s.contextMenu);
-  const inTrash = useUi((s) => s.view === "trash");
+  const view = useUi((s) => s.view);
+  const inTrash = view === "trash";
+  const inDrafts = view === "drafts";
   const set = useUi((s) => s.set);
   const close = () => set({ contextMenu: null });
 
@@ -42,24 +44,34 @@ export function ThreadContextMenu() {
           <Divider />
         </>
       )}
-      <Item
-        label={menu.unread ? t("common:contextMenu.markRead") : t("common:contextMenu.markUnread")}
-        kbd="U"
-        onClick={run((c) => c.toggleRead())}
-      />
-      <Item
-        label={menu.starred ? t("common:contextMenu.unstar") : t("common:contextMenu.star")}
-        kbd="S"
-        onClick={run((c) => c.toggleStar())}
-      />
-      <Divider />
-      <Item label={t("common:contextMenu.archive")} kbd="E" onClick={run((c) => c.act("archive"))} />
-      <Item label={t("common:contextMenu.snooze")} kbd="H" onClick={run((c) => c.openSnooze())} />
-      <Item label={t("common:contextMenu.move")} kbd="V" onClick={run((c) => c.openMove())} />
-      <Item label={t("common:contextMenu.label")} kbd="L" onClick={run((c) => c.openLabel())} />
-      <Divider />
-      <Item danger label={t(inTrash ? "common:permanentDelete.title" : "common:contextMenu.trash")} kbd="#" onClick={run((c) => c.act("trash"))} />
-      <Item label={t("common:contextMenu.spam")} kbd="!" onClick={run((c) => c.act("spam"))} />
+      {inDrafts ? (
+        <Item danger label={t("common:action.deleteDrafts")} kbd="#" onClick={run((c) => c.act("trash"))} />
+      ) : (
+        <>
+          <Item
+            label={menu.unread ? t("common:contextMenu.markRead") : t("common:contextMenu.markUnread")}
+            kbd="U"
+            onClick={run((c) => c.toggleRead())}
+          />
+          <Item
+            label={menu.starred ? t("common:contextMenu.unstar") : t("common:contextMenu.star")}
+            kbd="S"
+            onClick={run((c) => c.toggleStar())}
+          />
+          <Divider />
+          {inTrash ? (
+            <Item label={t("common:action.restoreFromTrash")} kbd="Shift+E" onClick={run((c) => c.act("restore"))} />
+          ) : (
+            <Item label={t("common:contextMenu.archive")} kbd="E" onClick={run((c) => c.act("archive"))} />
+          )}
+          <Item label={t("common:contextMenu.snooze")} kbd="H" onClick={run((c) => c.openSnooze())} />
+          <Item label={t("common:contextMenu.move")} kbd="V" onClick={run((c) => c.openMove())} />
+          <Item label={t("common:contextMenu.label")} kbd="L" onClick={run((c) => c.openLabel())} />
+          <Divider />
+          <Item danger label={t(inTrash ? "common:permanentDelete.title" : "common:contextMenu.trash")} kbd="#" onClick={run((c) => c.act("trash"))} />
+          <Item label={t("common:contextMenu.spam")} kbd="!" onClick={run((c) => c.act("spam"))} />
+        </>
+      )}
     </Popover>
   );
 }

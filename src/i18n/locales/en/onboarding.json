@@ -1,5 +1,9 @@
 {
+  "exchangeServer": "Exchange server",
+  "exchangeHint": "Enter your server address, such as https://mail.example.org. If your email is not your login, use DOMAIN\\user. Exchange on Windows requires access to the selected protocol.",
   "provider": {
+    "ews": "Exchange · EWS (NTLM)",
+    "eas": "Exchange · ActiveSync (14.1)",
     "fastmail": "Fastmail",
     "icloud": "iCloud",
     "gmail": "Gmail",
@@ -34,9 +38,9 @@
   "settingsAria": "Settings",
   "closeAria": "Close",
   "titleAddAccount": "Add account",
-  "subtitleAddAccount": "Connect another mailbox over IMAP / SMTP.",
+  "subtitleAddAccount": "Connect another mailbox using Exchange or IMAP / SMTP.",
   "subtitleWelcome": "Email at the speed of thought. Add your first account to begin.",
-  "addAccountImapSmtp": "Add account (IMAP / SMTP)",
+  "addAccountImapSmtp": "Add account (Exchange or IMAP / SMTP)",
   "waitingForGoogle": "Waiting for Google…",
   "signInWithGoogle": "Sign in with Google",
   "waitingForMicrosoft": "Waiting for Microsoft…",
@@ -80,7 +84,7 @@
     "connect": {
       "title": "Bring your inbox.",
       "body": "Comail talks to your provider directly. Your password and mail never leave this computer.",
-      "imap": "Gmail, Yandex Mail, Mail.ru and other IMAP accounts",
+      "imap": "Exchange, Gmail, Yandex Mail, Mail.ru and other IMAP accounts",
       "oauthAdvanced": "Browser sign-in with your own OAuth registration",
       "waiting": "Waiting for your browser…",
       "waitingHint": "Finish signing in, then come back here.",

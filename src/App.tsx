@@ -1,3 +1,4 @@
+import { MostMailStatus, useExchangeStatus } from "./components/common/MostMailStatus";
 import { useEffect, useMemo, useState } from "react";
 import { CalendarDrawer } from "./components/calendar/CalendarDrawer";
 import { CalendarScreen } from "./components/calendar/CalendarScreen";
@@ -70,8 +71,10 @@ export default function App() {
   useEffect(() => initSounds(), []);
 
   const { data: accounts, isLoading: accountsLoading } = useAccounts();
+  const {data: exchange} = useExchangeStatus();
   const addressBookAccounts = (accounts ?? []).filter(
-    account => account.provider === "gmail" && account.authKind === "oauth2",
+    account => (account.provider === "gmail" && account.authKind === "oauth2") ||
+      exchange?.some(item => item.account === account.email && item.ready),
   ).map(account => account.id).join(",");
   useEffect(() => {
     if (!addressBookAccounts || !("__TAURI_INTERNALS__" in window)) return;
@@ -137,6 +140,7 @@ export default function App() {
     <div className="relative isolate flex h-full flex-col bg-bg0 text-ink">
       <ThreadOrderSync />
       {screen === "inbox" && <InboxBackdrop />}
+      {screen !== "onboarding" && <MostMailStatus />}
       {screen !== "onboarding" && <TopBar />}
 
       {accountsLoading && !PREVIEW_ONBOARDING ? (

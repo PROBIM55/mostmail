@@ -19,6 +19,7 @@ import { accountColor, accountShortName, addressName, longTime, MOD_LABEL } from
 import { MailboxBadge } from "../common/MailboxBadge";
 import { stripQuoteMarkers } from "../../lib/quotes";
 import { escapeHtml, htmlToText, isHtmlEmpty, textToHtml } from "../../lib/richtext";
+import { outgoingHtml } from "../../lib/outgoingHtml";
 import {
   pickSignature,
   replaceSignature,
@@ -243,8 +244,8 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
   /** the original's extracted files, kept so the toggle can re-add them */
   const forwardFilesRef = useRef<DraftAttachment[]>([]);
   const requestedForwardFiles = useRef(new Set<number>());
-  const [includeForwardFiles, setIncludeForwardFiles] = useState(true);
-  const includeForwardFilesRef = useRef(true);
+  const [includeForwardFiles, setIncludeForwardFiles] = useState(false);
+  const includeForwardFilesRef = useRef(false);
   const forwardFileCount = (original?.attachments ?? []).filter((a) => !a.isInline).length;
   const offerForwardFiles =
     state.mode === "forward" && !state.initial && !state.draftId && forwardFileCount > 0;
@@ -395,11 +396,9 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSig]);
 
-  // A fresh forward carries the original's files (not inline images, which
-  // belong to the quoted body). Each is extracted to disk, then staged like a
-  // picked file when the draft saves.
+  // Fetch the original files only after "Include attachments" is selected.
   useEffect(() => {
-    if (state.mode !== "forward" || state.initial || state.draftId) return;
+    if (!includeForwardFiles || state.mode !== "forward" || state.initial || state.draftId) return;
     const files = (original?.attachments ?? []).filter((a) => !a.isInline && !requestedForwardFiles.current.has(a.id));
     if (files.length === 0) return;
     for (const file of files) requestedForwardFiles.current.add(file.id);
@@ -434,7 +433,7 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
         }
       }),
     );
-  }, [state.mode, state.initial, state.draftId, original?.attachments, t, pushToast]);
+  }, [includeForwardFiles, state.mode, state.initial, state.draftId, original?.attachments, t, pushToast]);
 
   const markDirty = () => {
     if (!mounted.current) return;
@@ -497,10 +496,11 @@ export function Composer({ state, inline, chatReply, onSendingChange }: {
     const f = snapshot ?? fieldsRef.current;
     if (!queryClient.getQueryData<Account[]>(["accounts"])?.some(a => a.id === f.accountId && a.email === f.senderEmail))
       throw new Error(i18n.t("compose:chooseMailbox"));
-    const plain = htmlToText(f.body);
+    const portable = outgoingHtml(f.body);
+    const plain = htmlToText(portable);
     const withQuote = f.quote !== "" && !f.quoteRemoved;
     const fullBody = withQuote ? `${plain.replace(/\s+$/, "")}\n\n${f.quote}` : plain;
-    const fullHtml = withQuote ? `${f.body}<br><br>${quoteToHtml(f.quote)}` : f.body;
+    const fullHtml = withQuote ? `${portable}<br><br>${quoteToHtml(f.quote)}` : portable;
     const pending = call("save_draft", {
       args: {
         draftId: storedDraftId.current,

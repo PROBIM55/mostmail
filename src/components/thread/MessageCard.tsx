@@ -51,6 +51,7 @@ async function openAttachment(a: AttachmentMeta) {
 
 export function MessageCard({
   message,
+  showImages = false,
   expanded,
   focused,
   onToggle,
@@ -60,6 +61,7 @@ export function MessageCard({
   onDeleteDraft,
 }: {
   message: MessageDetail;
+  showImages?: boolean;
   expanded: boolean;
   focused: boolean;
   onToggle: () => void;
@@ -253,7 +255,7 @@ export function MessageCard({
             </Button>
           </div>
         )}
-        <MessageBody message={message} />
+        <MessageBody message={message} showImages={showImages} />
         {message.automationNote && (
           <aside className="mt-4 rounded-control border border-accent/25 bg-accent/5 px-3.5 py-3 text-base leading-relaxed text-ink">
             <div className="mb-1 text-2xs font-semibold tracking-[0.1em] text-accent uppercase">
@@ -470,15 +472,19 @@ function PaperclipIcon({ className = "" }: { className?: string }) {
   );
 }
 
-function MessageBody({ message }: { message: MessageDetail }) {
+function MessageBody({ message, showImages }: { message: MessageDetail; showImages: boolean }) {
+  const { t } = useTranslation();
+  const [loadImages, setLoadImages] = useState(showImages);
   const missing = message.bodyState === "none" || message.bodyState === "fetching";
-  const needsBody = missing || Boolean(message.htmlDeferred);
+  const needsBody = missing || Boolean(message.htmlDeferred) || loadImages;
   const { ref, near } = useNearViewport(needsBody);
-  const { data, isError } = useReaderBody(message, needsBody && near);
+  const { data, isError } = useReaderBody(message, needsBody && near, loadImages);
   const resolved = needsBody && data?.bodyState === "cached" ? data : undefined;
   const body = resolved ?? message;
   return (
     <div ref={ref}>
+      {!loadImages && body.attachments.some(a => a.isInline && a.mimeType?.startsWith("image/")) &&
+        <button className="mm-chat-media" onClick={() => setLoadImages(true)}>{t("thread:chat.images")}</button>}
       <RenderedMessageBody
         message={body}
         waiting={needsBody && !resolved && !isError && !message.textBody}
@@ -559,7 +565,7 @@ function BodySkeleton({ snippet }: { snippet?: string | null }) {
 /** Sanitized HTML rendered inside a sandboxed iframe with theme-matched CSS.
  *  The trailing quoted/forwarded reply is collapsed behind a "⋯" toggle so a
  *  message shows just its new content, matching the plaintext path. */
-function HtmlBody({ html: fullHtml, messageId }: { html: string; messageId: number }) {
+export function HtmlBody({ html: fullHtml, messageId }: { html: string; messageId: number }) {
   const { t } = useTranslation();
   const [showQuoted, setShowQuoted] = useState(false);
   const [visibleHtml, quotedHtml] = useMemo(() => splitQuotedHtml(fullHtml), [fullHtml]);
@@ -619,7 +625,7 @@ function HtmlBody({ html: fullHtml, messageId }: { html: string; messageId: numb
      measure the real content, leaving the body clipped with an inner scrollbar. */
   html, body { margin: 0; padding: 0; background: transparent; height: auto !important; min-height: 0 !important; }
   body {
-    font: 15px/1.6 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font: 11pt/1.4 Calibri, Arial, sans-serif;
     color: ${text}; overflow-wrap: break-word;
     /* The app sets a global user-select:none; make email text explicitly
        selectable so the user can copy content (e.g. an OTP) out of it. */
@@ -656,6 +662,10 @@ function HtmlBody({ html: fullHtml, messageId }: { html: string; messageId: numb
   blockquote { border-left: 3px solid color-mix(in srgb, ${accent} 45%, transparent);
     margin: 0.8em 0; padding: 2px 0 2px 14px; color: ${muted}; }
   table { max-width: 100%; }
+  table:not([role="presentation"]) { border-collapse: collapse; }
+  table:not([role="presentation"]) :is(td,th):not([style]):not([width]) {
+    padding: 5px 8px; border: 1px solid color-mix(in srgb, currentColor 26%, transparent);
+  }
 </style></head><body>${body}</body></html>`;
   }, [html, loadRemoteImages, theme]);
 

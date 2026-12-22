@@ -73,6 +73,7 @@ export function ThreadList({
   sections,
 }: ThreadListProps) {
   const { t } = useTranslation();
+  const view = useUi((s) => s.view);
   const selectedThreadId = useUi((s) => s.selectedThreadId);
   const selectedIndex = useUi((s) => s.selectedIndex);
   const selection = useUi((s) => s.selection);
@@ -432,7 +433,7 @@ export function ThreadList({
                   arriving={arrivingIds.has(th.id)}
                   onRowClick={handleRowClick}
                   onRowContextMenu={handleRowContextMenu}
-                  onQuickAction={handleQuickAction}
+                  onQuickAction={view === "drafts" || view === "trash" ? undefined : handleQuickAction}
                   onRowHover={handleRowHover}
                   onToggleCheck={handleToggleCheck}
                   onGutterDown={onGutterDown}
@@ -506,7 +507,9 @@ function BulkBar({
   onClear: () => void;
 }) {
   const { t } = useTranslation();
-  const inTrash = useUi((s) => s.view === "trash");
+  const view = useUi((s) => s.view);
+  const inTrash = view === "trash";
+  const inDrafts = view === "drafts";
   const run = (fn: (ctx: ReturnType<typeof buildCommandContext>) => void) => () => {
     fn(buildCommandContext());
   };
@@ -516,12 +519,17 @@ function BulkBar({
         className="co-pop-in pointer-events-auto flex items-center gap-1 rounded-card border border-hairline bg-bg1 px-2 py-1.5 shadow-elev-2"
       >
         <span className="px-2 text-sm font-semibold text-ink">{t("common:selectedCount", { count })}</span>
-        <BulkButton label={t("common:action.done")} kbd="E" onClick={run((c) => c.act("archive"))} />
-        <BulkButton label={t("common:action.snooze")} kbd="H" onClick={run((c) => c.openSnooze())} />
-        <BulkButton label={t("common:action.star")} kbd="S" onClick={run((c) => c.toggleStar())} />
-        <BulkButton label={t("common:action.read")} kbd="U" onClick={run((c) => c.toggleRead())} />
-        <BulkButton label={t(inTrash ? "common:permanentDelete.title" : "common:action.trash")} kbd="#" onClick={run((c) => c.act("trash"))} />
-        <BulkButton label={t("common:action.spam")} kbd="!" onClick={run((c) => c.act("spam"))} />
+        {inTrash && <BulkButton label={t("common:action.restoreFromTrash")} kbd="Shift+E" onClick={run((c) => c.act("restore"))} />}
+        {!inTrash && !inDrafts && <BulkButton label={t("common:action.done")} kbd="E" onClick={run((c) => c.act("archive"))} />}
+        {!inDrafts && (
+          <>
+            <BulkButton label={t("common:action.snooze")} kbd="H" onClick={run((c) => c.openSnooze())} />
+            <BulkButton label={t("common:action.star")} kbd="S" onClick={run((c) => c.toggleStar())} />
+            <BulkButton label={t("common:action.read")} kbd="U" onClick={run((c) => c.toggleRead())} />
+          </>
+        )}
+        <BulkButton label={t(inDrafts ? "common:action.deleteDrafts" : inTrash ? "common:permanentDelete.title" : "common:action.trash")} kbd="#" onClick={run((c) => c.act("trash"))} />
+        {!inDrafts && <BulkButton label={t("common:action.spam")} kbd="!" onClick={run((c) => c.act("spam"))} />}
         <Button variant="ghost" size="sm" className="ml-1 px-2" onClick={onClear}>
           {t("common:action.deselect")}
         </Button>

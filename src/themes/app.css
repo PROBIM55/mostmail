@@ -573,6 +573,13 @@ textarea {
 /* Rich body editor */
 .co-richbody {
   cursor: text;
+  font-family: Calibri, Arial, sans-serif !important;
+  font-size: 11pt !important;
+  line-height: 1.4 !important;
+}
+.co-richbody :is(p, div, span, font, td, th, li, a, pre, code, h1, h2, h3, h4, h5, h6) {
+  font-family: Calibri, Arial, sans-serif !important;
+  font-size: 11pt !important;
 }
 .co-richbody[data-empty="true"]::before {
   content: attr(data-placeholder);
@@ -942,7 +949,7 @@ textarea {
   position: sticky;
   top: 0;
   z-index: 2;
-  min-width: 96px;
+  user-select: none;
   background: var(--bg1);
   color: var(--text-faint);
   font-size: 11px;
@@ -965,8 +972,8 @@ textarea {
   color: var(--accent);
 }
 .co-sheet-cell {
-  max-width: 320px;
-  padding: 5px 10px;
+  padding: 0 10px;
+  line-height: 1.2;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -977,6 +984,23 @@ textarea {
   background: var(--selected-bg);
   box-shadow: inset 0 0 0 2px var(--accent);
 }
+.co-sheet tbody tr:hover > .co-sheet-cell:not(.is-sel, .is-match) {
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg1));
+}
+.co-sheet .co-sheet-cell.is-match, .mm-sheet-limit {
+  background: color-mix(in srgb, #e7ac34 24%, var(--bg1));
+}
+.mm-sheet-limit { padding: 4px 8px; border-radius: 6px; }
+.mm-column-grip {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 7px;
+  touch-action: none;
+  cursor: col-resize;
+}
+.mm-column-grip:hover { background: var(--accent); }
+.mm-ifc { background: radial-gradient(ellipse at center, var(--bg3), var(--bg0, var(--bg1))); }
+.mm-ifc .co-viewer-pill { max-width: 95%; overflow-x: auto; }
 .co-sheet-frozen > td,
 .co-sheet-frozen > th {
   position: sticky;
@@ -1522,6 +1546,9 @@ textarea {
 .mm-chat-actions button:not(.mm-open-original) { color:var(--accent); font-weight:550; }
 .mm-chat-files button { display:inline-flex; align-items:center; gap:5px; border:1px solid var(--hairline); padding:3px 7px; border-radius:5px; overflow-wrap:anywhere; }
 .mm-chat-bubble > .mm-message-card { margin-top:.7rem; }
+.mm-chat-bubble.mm-chat-formatted { width:min(79%, 43rem); }
+.mm-rich-fragment { position:relative; overflow:auto; max-height: min(55vh, 38rem); }
+.mm-mine .mm-chat-text { font-family:Calibri,Arial,sans-serif; font-size:11pt; }
 @media(max-width:720px) { .mm-chat-bubble { max-width:88%; padding:9px 11px 6px; } .mm-chat-line { gap:5px; } }
 @media (max-width: 850px) {
   .mm-correspondent { flex-basis: 6rem; }

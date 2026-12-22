@@ -788,8 +788,23 @@ async fn run_body_fetcher(
                 other => deferred.push_back(other),
             }
         }
-        ids.sort_unstable();
-        ids.dedup();
+        let mut seen = std::collections::HashSet::new();
+        ids.retain(|id| seen.insert(*id));
+
+        if config.is_most_bridge() {
+            // The authenticated local body API validates the IMAP location.
+            // It has no dependency on a second IMAP connection or a file transfer.
+            use futures::StreamExt;
+            let (ctx, config) = (&ctx, &config);
+            futures::stream::iter(ids).for_each_concurrent(2, |id| async move {
+                if let Err(error) = fetch_exchange_body(ctx, config, id).await {
+                    tracing::warn!(account_id, message_id = id, %error, "Exchange body unavailable");
+                    record_content_failure(ctx, id, &error).await;
+                    reset_bodies_none(ctx, std::iter::once(id)).await;
+                }
+            }).await;
+            continue;
+        }
 
         // Try the reused session first; if it's gone stale (servers close idle
         // connections), the fetch fails, so drop it and retry once on a fresh
@@ -3350,6 +3365,7 @@ struct PlannedBodyFetch {
 }
 
 struct DecodedSelectiveContent {
+    exchange_identity: Option<(i64, Option<String>)>,
     message_id: i64,
     uid: u32,
     plan: crate::mime::MimePlan,
@@ -3460,6 +3476,66 @@ mod content_batch_tests {
                 }],
             },
         }
+    }
+
+    #[tokio::test]
+    async fn exchange_body_requires_same_folder_generation_and_persists_without_files() {
+        let (_root, ctx) = context().await;
+        let (id, uid) = ctx
+            .db
+            .write(|conn| {
+                let id =
+                    crate::db::testutil::seed_message(conn, "synthetic@test.dev", "test", false).1;
+                repo::messages::set_body_state(conn, id, "fetching")?;
+                Ok((
+                    id,
+                    repo::messages::get_row(conn, id)?.unwrap().uid.unwrap() as u32,
+                ))
+            })
+            .await
+            .unwrap();
+        for (validity, expected) in [(11, 0), (10, 1)] {
+            let mut parts = attachment_only_item(id, uid).plan.attachments;
+            parts[0].section = "exchange:example".into();
+            parts[0].size = 73_000_000;
+            let body = crate::exchange::Body {
+                body: "<p>First line</p><script>bad()</script><p>Second line</p>".into(),
+                html: true,
+                parent: Some("<parent@example.test>".into()),
+                attachments: parts,
+            };
+            let content = decode_exchange_body(body, id, uid, validity);
+            assert!(!content.html_body.as_ref().unwrap().contains("script"));
+            assert!(content.text_body.as_ref().unwrap().contains("Second line"));
+            assert_eq!(
+                persist_selective_batch(
+                    &ctx,
+                    1,
+                    SelectivePersistGuard::Priority { folder_id: 1 },
+                    vec![content]
+                )
+                .await
+                .unwrap(),
+                expected
+            );
+        }
+        ctx.db
+            .read(move |conn| {
+                let row = repo::messages::get_row(conn, id)?.unwrap();
+                assert_eq!(row.body_state, "cached");
+                assert!(row.raw_path.is_none());
+                let count: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id
+                 WHERE m.id=?1 AND m.reply_parent_mid='parent@example.test'
+                 AND a.size=73000000 AND a.imap_section='exchange:example' AND a.file_path IS NULL",
+                    [id],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(count, 1);
+                Ok(())
+            })
+            .await
+            .unwrap();
     }
 
     #[tokio::test]
@@ -3876,8 +3952,8 @@ fn background_body_candidates(
 /// when concurrent moves/readers make it stale. Real transport failures abort;
 /// content failures keep durable retry deadlines instead of spinning.
 async fn drain_missing_bodies(ctx: &SyncCtx, config: &AccountConfig) -> Result<()> {
-    // Exchange provides complete MIME on demand. Do not request BODYSTRUCTURE
-    // or download every attachment while the user is just listing mail.
+    // Exchange reads text on demand via the local body API. Its IMAP
+    // BODYSTRUCTURE would require fetching whole messages.
     if config.is_most_bridge() {
         return Ok(());
     }
@@ -4616,6 +4692,7 @@ fn attachment_only_content(item: PlannedBodyFetch) -> Result<DecodedSelectiveCon
         ));
     }
     Ok(DecodedSelectiveContent {
+        exchange_identity: None,
         message_id: item.message_id,
         uid: item.uid,
         plan: item.plan,
@@ -4670,6 +4747,7 @@ fn decode_selective_content(
     let html_body = (!html.is_empty()).then(|| html.join("\n"));
     let snippet = crate::mime::make_body_snippet(text_body.as_deref(), html_body.as_deref());
     Ok(DecodedSelectiveContent {
+        exchange_identity: None,
         message_id: item.message_id,
         uid: item.uid,
         plan: item.plan,
@@ -4678,6 +4756,83 @@ fn decode_selective_content(
         calendar_events,
         snippet,
     })
+}
+
+async fn fetch_exchange_body(ctx: &SyncCtx, config: &AccountConfig, message_id: i64) -> Result<()> {
+    let account_id = config.id;
+    let location = ctx
+        .db
+        .read(move |conn| {
+            let Some(row) = repo::messages::get_row(conn, message_id)? else {
+                return Ok(None);
+            };
+            if row.account_id != account_id || row.body_state == "cached" {
+                return Ok(None);
+            }
+            let (folder_id, uid) = row
+                .folder_id
+                .zip(row.uid)
+                .ok_or_else(|| CoreError::NotFound("Exchange message location".into()))?;
+            let folder = repo::folders::get(conn, folder_id)?
+                .ok_or_else(|| CoreError::NotFound("Exchange folder".into()))?;
+            Ok(Some((folder, uid as u32)))
+        })
+        .await?;
+    let Some((folder, uid)) = location else {
+        return Ok(());
+    };
+    let validity = folder
+        .uidvalidity
+        .ok_or_else(|| CoreError::NotFound("UIDVALIDITY".into()))?;
+    let body = crate::exchange::body(config, &folder, uid).await?;
+    let content =
+        tokio::task::spawn_blocking(move || decode_exchange_body(body, message_id, uid, validity))
+            .await
+            .map_err(|e| CoreError::Other(e.to_string()))?;
+    let count = persist_selective_batch(
+        ctx,
+        account_id,
+        SelectivePersistGuard::Priority {
+            folder_id: folder.id,
+        },
+        vec![content],
+    )
+    .await?;
+    if count == 0 {
+        reset_bodies_none(ctx, std::iter::once(message_id)).await;
+    }
+    Ok(())
+}
+
+fn decode_exchange_body(
+    body: crate::exchange::Body,
+    message_id: i64,
+    uid: u32,
+    validity: i64,
+) -> DecodedSelectiveContent {
+    let (text, html_body) = if body.html {
+        let html = crate::mime::sanitize_html(&body.body);
+        (mail_parser::decoders::html::html_to_text(&html), Some(html))
+    } else {
+        (body.body, None)
+    };
+    let parent = body
+        .parent
+        .map(|s| s.trim().trim_matches(['<', '>']).to_string())
+        .filter(|s| !s.is_empty() && !s.contains(char::is_whitespace));
+    DecodedSelectiveContent {
+        exchange_identity: Some((validity, parent)),
+        message_id,
+        uid,
+        plan: crate::mime::MimePlan {
+            attachments: body.attachments,
+            ..Default::default()
+        },
+        snippet: crate::mime::make_snippet(&text),
+        text_body: Some(text),
+        html_body,
+        calendar_events: Vec::new(),
+    }
 }
 
 /// Fetch only the MIME sections required to make a message readable and
@@ -4693,7 +4848,7 @@ async fn fetch_selective_content(
     allow_open_fallback: bool,
 ) -> Result<()> {
     if config.is_most_bridge() {
-        return fetch_full_open_fallback(ctx, config, session, message_id, folder_id, uid).await;
+        return fetch_exchange_body(ctx, config, message_id).await;
     }
     let mut plan = ctx
         .db
@@ -4953,6 +5108,17 @@ async fn persist_selective_batch(
                 };
                 if !can_persist_selective_content(&current, guard, content.uid) {
                     continue;
+                }
+                if let Some((validity, parent)) = &content.exchange_identity {
+                    let matched = tx.execute(
+                        "UPDATE messages SET reply_parent_mid=COALESCE(reply_parent_mid,?1)
+                         WHERE id=?2 AND account_id=?3 AND folder_id IN
+                          (SELECT id FROM folders WHERE account_id=?3 AND uidvalidity=?4)",
+                        rusqlite::params![parent, message_id, account_id, validity],
+                    )?;
+                    if matched == 0 {
+                        continue;
+                    }
                 }
                 repo::messages::set_mime_plan(&tx, message_id, Some(&content.plan))?;
                 repo::messages::upsert_planned_attachments(

@@ -269,12 +269,12 @@ pub fn tls_connector() -> TlsConnector {
 pub fn bridge_ca() -> Result<Vec<u8>> {
     let root = std::env::var_os("LOCALAPPDATA")
         .ok_or_else(|| CoreError::Tls("LOCALAPPDATA is unavailable".into()))?;
-    std::fs::read(std::path::PathBuf::from(root).join("MostMail/bridge/ca.der"))
+    std::fs::read(std::path::PathBuf::from(root).join("MostMailDesktop/Exchange/ca.der"))
         .map_err(|_| CoreError::Tls("MostMail local CA is unavailable".into()))
 }
 
 fn connector_for(host: &str, port: u16) -> Result<TlsConnector> {
-    if host != "127.0.0.1" || port != 17993 {
+    if host != "127.0.0.1" || port != 27993 {
         return Ok(tls_connector());
     }
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -411,7 +411,7 @@ async fn connect_inner(host: &str, port: u16, creds: ImapCredentials) -> Result<
     tracing::debug!(%host, "imap connect: authenticated");
     Ok(Session {
         inner: session,
-        local_bridge: host == "127.0.0.1" && port == 17993,
+        local_bridge: host == "127.0.0.1" && port == 27993,
         caps: None,
         reconcile_stamps: Default::default(),
     })
@@ -578,8 +578,8 @@ async fn fetch_headers_inner(
         with_structure && !session.local_bridge,
     );
     if session.local_bridge {
-        // The real RFC822 size requires MIME retrieval on Exchange. Do not
-        // request it while listing headers; requesting it later stays exact.
+        // Exchange can only supply an exact RFC822 size from a legacy MIME
+        // cache. Header synchronization never needs it.
         query = query
             .replace("RFC822.SIZE ", "")
             .replace("AUTO-SUBMITTED)", "AUTO-SUBMITTED X-MOST-HAS-ATTACHMENTS)");

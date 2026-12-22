@@ -6,7 +6,7 @@ import { MOCK_MODE } from "../../ipc/mock";
 import type { AttachmentMeta, AttachmentPreview } from "../../ipc/types";
 import { fileKind, type FileKind } from "../../lib/fileKind";
 import { addressName, formatSize, longTime } from "../../lib/format";
-import { prefetchAttachmentPreview, useAttachmentPreview } from "../../queries/hooks";
+import { useAttachmentPreview } from "../../queries/hooks";
 import { useUi, type AttachmentViewerState } from "../../stores/ui";
 import { Avatar } from "../inbox/Avatar";
 import { AttachmentThumb } from "./viewer/AttachmentThumb";
@@ -26,14 +26,13 @@ import { PdfViewer } from "./viewer/PdfViewer";
 import { SheetViewer } from "./viewer/SheetViewer";
 import { SlidesViewer } from "./viewer/SlidesViewer";
 import { TextViewer } from "./viewer/TextViewer";
+import { IfcViewer } from "./viewer/IfcViewer";
 
 const INFO_KEY = "comail.viewer.info";
 
 /**
- * Safe in-app viewer for attachments. All document parsing happens in Rust
- * (comail-core/src/preview.rs); this only renders inert payloads: sanitized
- * HTML goes into the same sandboxed-iframe pattern as email bodies, PDFs are
- * rasterized locally with bundled pdf.js, images arrive as data URIs.
+ * In-app viewer for selected attachments. Office documents use inert Rust
+ * previews, HTML uses a sandboxed frame, PDF and IFC use local workers.
  *
  * Always a dark stage (the `.co-viewer` scope re-points the theme tokens) so
  * documents and photos read the same in every app theme.
@@ -84,12 +83,6 @@ function Viewer({ state }: { state: AttachmentViewerState }) {
     return () => opener?.focus?.();
   }, []);
 
-  // Paging should feel instant: warm the neighbours.
-  useEffect(() => {
-    if (items[index + 1]) prefetchAttachmentPreview(items[index + 1].id);
-    if (items[index - 1]) prefetchAttachmentPreview(items[index - 1].id);
-  }, [items, index]);
-
   const openExternally = async () => {
     try {
       if (MOCK_MODE) {
@@ -123,8 +116,7 @@ function Viewer({ state }: { state: AttachmentViewerState }) {
     [attachment.id], // eslint-disable-line react-hooks/exhaustive-deps
   );
 
-  // Renderer keys register first (child effects run before the parent's), so
-  // a sheet's arrow-key cell navigation wins over attachment paging here.
+  // Sheets mount after the async preview. Leave capture to their cell navigation.
   useViewerKeys((e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
       void download();
@@ -146,7 +138,7 @@ function Viewer({ state }: { state: AttachmentViewerState }) {
         return true;
     }
     return false;
-  });
+  }, false);
 
   const meta = [kindName(kind, t), formatSize(attachment.size), from && addressName(from)].filter(Boolean).join(" · ");
 
@@ -212,7 +204,7 @@ function Viewer({ state }: { state: AttachmentViewerState }) {
             ) : !preview.data ? (
               <LoadingPage />
             ) : (
-              <PreviewBody key={attachment.id} preview={preview.data} kind={kind} />
+              <PreviewBody key={attachment.id} attachmentId={attachment.id} preview={preview.data} kind={kind} />
             )}
           </main>
 
@@ -326,13 +318,19 @@ function kindName(kind: FileKind, t: (k: string, o?: Record<string, unknown>) =>
   return t(`thread:attachment.kind.${kind.family}`);
 }
 
-function PreviewBody({ preview, kind }: { preview: AttachmentPreview; kind: FileKind }) {
+function PreviewBody({ preview, kind, attachmentId }: { preview: AttachmentPreview; kind: FileKind; attachmentId: number }) {
   const { t } = useTranslation();
   switch (preview.kind) {
     case "image":
       return <ImageViewer src={preview.dataUri} />;
     case "pdf":
       return <PdfViewer base64={preview.base64} />;
+    case "pdfFile":
+      return <PdfViewer attachmentId={attachmentId} />;
+    case "ifc":
+      return <IfcViewer attachmentId={attachmentId} />;
+    case "workbook":
+      return <SheetViewer sheets={[preview.sheet]} book={preview} attachmentId={attachmentId} />;
     case "html":
       return <DocViewer html={preview.html} />;
     case "sheet":

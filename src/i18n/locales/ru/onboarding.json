@@ -1,5 +1,9 @@
 {
+  "exchangeServer": "Сервер Exchange",
+  "exchangeHint": "Введите адрес сервера, например https://mail.example.org. Если адрес почты не подходит для входа, укажите логин в формате ДОМЕН\\пользователь. Для Windows нужен доступ к выбранному протоколу.",
   "provider": {
+    "ews": "Exchange · EWS (NTLM)",
+    "eas": "Exchange · ActiveSync (14.1)",
     "fastmail": "Fastmail",
     "icloud": "iCloud",
     "gmail": "Gmail",
@@ -34,9 +38,9 @@
   "settingsAria": "Настройки",
   "closeAria": "Закрыть",
   "titleAddAccount": "Добавить ящик",
-  "subtitleAddAccount": "Подключите ещё один ящик по IMAP и SMTP.",
+  "subtitleAddAccount": "Подключите ещё один ящик через Exchange или IMAP и SMTP.",
   "subtitleWelcome": "Добавьте первый почтовый ящик, чтобы начать работу.",
-  "addAccountImapSmtp": "Добавить ящик по IMAP и SMTP",
+  "addAccountImapSmtp": "Добавить ящик Exchange или IMAP / SMTP",
   "waitingForGoogle": "Ожидание Google…",
   "signInWithGoogle": "Войти через Google",
   "waitingForMicrosoft": "Ожидание Microsoft…",
@@ -80,7 +84,7 @@
     "connect": {
       "title": "Подключение почты",
       "body": "MostMail подключается к вашему почтовому серверу напрямую. Пароль и локальная копия писем хранятся на этом компьютере.",
-      "imap": "Gmail, Яндекс, Почта Mail и другие IMAP-ящики",
+      "imap": "Exchange, Gmail, Яндекс, Почта Mail и другие IMAP-ящики",
       "oauthAdvanced": "Вход через браузер с регистрацией OAuth",
       "waiting": "Ожидание входа в браузере…",
       "waitingHint": "Завершите вход и вернитесь в приложение.",

@@ -15,6 +15,7 @@ pub mod db;
 pub mod embed;
 pub mod error;
 pub mod events;
+mod exchange;
 pub mod graph;
 pub mod graphcal;
 pub mod imap;
@@ -1006,7 +1007,7 @@ impl Core {
             .iter_mut()
             .filter_map(|m| m.html_body.take().map(|h| (m.id, h)))
             .collect();
-        let mut resolved = self.inline_cid_images_batch(thread_id, pairs).await;
+        let mut resolved = self.inline_cid_images_batch(pairs).await;
         for m in &mut detail.messages {
             if let Some(html) = resolved.remove(&m.id) {
                 m.html_body = Some(html);
@@ -1069,7 +1070,13 @@ impl Core {
     async fn request_body(&self, account_id: i64, message_id: i64) {
         let _ = self
             .db
-            .write(move |conn| repo::messages::set_body_state(conn, message_id, "fetching"))
+            .write(move |conn| {
+                conn.execute(
+                    "UPDATE messages SET body_state='fetching' WHERE id=?1 AND body_state='none'",
+                    [message_id],
+                )?;
+                Ok(())
+            })
             .await;
         self.nudge(Some(account_id), || SyncCmd::FetchBody { message_id })
             .await;
@@ -1080,10 +1087,30 @@ impl Core {
     }
 
     pub async fn get_reader_body(&self, message_id: i64) -> Result<MessageDetail> {
+        self.load_body(message_id, false).await
+    }
+
+    /// Chat already has the plain text. Read only the cached HTML, without
+    /// materializing CID images, MIME or attachment data, even on a cache hit.
+    pub async fn chat_html(&self, message_id: i64) -> Result<Option<String>> {
+        self.db
+            .read(move |conn| {
+                Ok(conn.query_row(
+                    "SELECT (SELECT b.html_body FROM message_bodies b
+                 JOIN visible_messages m ON m.id=b.message_id
+                 WHERE b.message_id=?1 AND length(CAST(b.html_body AS BLOB)) <= 1500000)",
+                    rusqlite::params![message_id],
+                    |r| r.get::<_, Option<String>>(0),
+                )?)
+            })
+            .await
+    }
+
+    pub async fn get_body_with_images(&self, message_id: i64) -> Result<MessageDetail> {
         self.load_body(message_id, true).await
     }
 
-    async fn load_body(&self, message_id: i64, reader: bool) -> Result<MessageDetail> {
+    async fn load_body(&self, message_id: i64, load_images: bool) -> Result<MessageDetail> {
         let mut detail = self
             .db
             .read(move |conn| repo::messages::detail(conn, message_id))
@@ -1092,8 +1119,8 @@ impl Core {
             self.request_body(detail.account_id, message_id).await;
         }
         if let Some(html) = detail.html_body.take() {
-            detail.html_body = if reader {
-                self.inline_cid_images_batch(detail.thread_id, vec![(message_id, html)])
+            detail.html_body = if !load_images {
+                self.inline_cid_images_batch(vec![(message_id, html)])
                     .await
                     .remove(&message_id)
             } else {
@@ -1266,6 +1293,7 @@ impl Core {
                 let mut stmt = conn.prepare(
                     "SELECT id, content_id, mime_type FROM attachments
                      WHERE message_id = ?1 AND content_id IS NOT NULL
+                       AND is_inline = 1 AND mime_type LIKE 'image/%'
                        AND (part_id IS NOT NULL OR imap_section IS NOT NULL)",
                 )?;
                 let rows = stmt
@@ -1286,6 +1314,9 @@ impl Core {
         };
         let mut fetched = Vec::new();
         for (attachment_id, content_id, mime) in atts {
+            if !html.contains(&crate::mime::normalize_cid(&content_id)) {
+                continue;
+            }
             if let Ok(path) = self.get_attachment(attachment_id).await {
                 if let Ok(bytes) = tokio::fs::read(path).await {
                     fetched.push((content_id, mime, bytes));
@@ -1314,15 +1345,9 @@ impl Core {
         .unwrap_or(fallback)
     }
 
-    /// Batch variant of `inline_cid_images` for the thread-open path: one DB
-    /// read and one encode pass for the whole thread. Only attachments already
-    /// on disk are inlined; missing ones are downloaded in the background (a
-    /// `MailUpdated` event refreshes the thread when they land) so opening a
-    /// thread never waits on the network. Returns every input id mapped to its
-    /// (possibly rewritten) HTML.
+    /// Render already cached inline images without starting any downloads.
     async fn inline_cid_images_batch(
         &self,
-        thread_id: i64,
         pairs: Vec<(i64, String)>,
     ) -> std::collections::HashMap<i64, String> {
         use std::collections::HashMap;
@@ -1347,6 +1372,7 @@ impl Core {
                 let sql = format!(
                     "SELECT message_id, id, content_id, mime_type, file_path FROM attachments
                      WHERE message_id IN ({placeholders}) AND content_id IS NOT NULL
+                       AND is_inline = 1 AND mime_type LIKE 'image/%' AND file_path IS NOT NULL
                        AND (part_id IS NOT NULL OR imap_section IS NOT NULL)"
                 );
                 let mut stmt = conn.prepare(&sql)?;
@@ -1371,30 +1397,12 @@ impl Core {
         }
 
         let mut fetched: Vec<(i64, String, Option<String>, Vec<u8>)> = Vec::new();
-        let mut missing: Vec<i64> = Vec::new();
-        for (message_id, attachment_id, content_id, mime, file_path) in atts {
-            let bytes = match file_path {
-                Some(path) => tokio::fs::read(path).await.ok(),
-                None => None,
-            };
-            match bytes {
-                Some(bytes) => fetched.push((message_id, content_id, mime, bytes)),
-                None => missing.push(attachment_id),
+        for (message_id, _attachment_id, content_id, mime, file_path) in atts {
+            if let Some(path) = file_path
+                && let Ok(bytes) = tokio::fs::read(path).await
+            {
+                fetched.push((message_id, content_id, mime, bytes));
             }
-        }
-        if !missing.is_empty() {
-            let core = self.clone();
-            tokio::spawn(async move {
-                let mut any = false;
-                for id in missing {
-                    any |= core.get_attachment(id).await.is_ok();
-                }
-                if any {
-                    core.bus.emit(CoreEvent::MailUpdated {
-                        thread_ids: vec![thread_id],
-                    });
-                }
-            });
         }
         if fetched.is_empty() {
             out.extend(need);
@@ -1448,6 +1456,7 @@ impl Core {
                 | ActionKind::Archive
                 | ActionKind::Unarchive
                 | ActionKind::Trash
+                | ActionKind::Restore
                 | ActionKind::Spam
                 | ActionKind::NotSpam
                 | ActionKind::Move
@@ -1482,18 +1491,29 @@ impl Core {
         let mut action_ids: Vec<i64> = Vec::new();
         let mut touched_accounts: Vec<i64> = Vec::new();
 
-        for thread_id in args.thread_ids.clone() {
-            let kind = args.kind;
+        let mut queued = Vec::new();
+        if args.kind == ActionKind::Restore {
+            let threads = args.thread_ids.clone();
             let params = args.params.clone();
-            let ids = self
+            queued = self
                 .db
-                .write(move |conn| apply_thread_action(conn, thread_id, kind, params.as_ref()))
+                .write(move |conn| restore_trash_threads(conn, &threads, params.as_ref()))
                 .await?;
-            for (aid, account_id) in ids {
-                action_ids.push(aid);
-                if !touched_accounts.contains(&account_id) {
-                    touched_accounts.push(account_id);
-                }
+        } else {
+            for &thread_id in &args.thread_ids {
+                let kind = args.kind;
+                let params = args.params.clone();
+                let ids = self
+                    .db
+                    .write(move |conn| apply_thread_action(conn, thread_id, kind, params.as_ref()))
+                    .await?;
+                queued.extend(ids);
+            }
+        }
+        for (aid, account_id) in queued {
+            action_ids.push(aid);
+            if !touched_accounts.contains(&account_id) {
+                touched_accounts.push(account_id);
             }
         }
 
@@ -2036,6 +2056,14 @@ impl Core {
         };
         let (bytes, parsed_name) = if let Some(value) = legacy {
             value
+        } else if let Some(section) = imap_section
+            .as_deref()
+            .filter(|s| s.starts_with("exchange:"))
+        {
+            (
+                exchange::attachment(&self.db, message_id, attachment_id, section).await?,
+                None,
+            )
         } else {
             let handle = self
                 .handles
@@ -2085,10 +2113,11 @@ impl Core {
         let p = path_str.clone();
         self.db
             .write(move |conn| {
-                conn.execute(
-                    "UPDATE attachments SET file_path = ?2 WHERE id = ?1",
-                    rusqlite::params![attachment_id, p],
+                let changed = conn.execute(
+                    "UPDATE attachments SET file_path = ?2 WHERE id = ?1 AND message_id = ?3 AND imap_section IS ?4",
+                    rusqlite::params![attachment_id, p, message_id, imap_section],
                 )?;
+                if changed == 0 { return Err(CoreError::NotFound("attachment changed".into())); }
                 Ok(())
             })
             .await?;
@@ -2105,21 +2134,20 @@ impl Core {
         Ok(())
     }
 
-    /// Extract an attachment in memory and convert it to a safe, inert
-    /// preview payload (sanitized HTML / text / cell grid / base64 media).
-    pub async fn preview_attachment(
+    async fn preview_metadata(
         &self,
         attachment_id: i64,
-    ) -> Result<preview::AttachmentPreview> {
-        let (filename, mime_type, size) = self
-            .db
+    ) -> Result<(Option<String>, Option<String>, Option<i64>)> {
+        self.db
             .read(move |conn| {
                 conn.query_row(
                     "SELECT filename, mime_type, size FROM attachments WHERE id = ?1",
                     rusqlite::params![attachment_id],
                     |r| {
                         Ok((
-                            r.get::<_, Option<String>>(0)?,
+                            r.get::<_, Option<String>>(0)?.map(|n| {
+                                crate::display_filename(&crate::mime::decode_encoded_words(&n))
+                            }),
                             r.get::<_, Option<String>>(1)?,
                             r.get::<_, Option<i64>>(2)?,
                         ))
@@ -2127,22 +2155,66 @@ impl Core {
                 )
                 .map_err(Into::into)
             })
-            .await?;
-        if size.is_some_and(|value| value > preview::MAX_PREVIEW_BYTES as i64) {
+            .await
+    }
+
+    pub async fn preview_attachment(
+        &self,
+        attachment_id: i64,
+    ) -> Result<preview::AttachmentPreview> {
+        self.preview_sheet(attachment_id, 0).await
+    }
+
+    pub async fn preview_sheet(
+        &self,
+        attachment_id: i64,
+        index: usize,
+    ) -> Result<preview::AttachmentPreview> {
+        let (filename, mime_type, size) = self.preview_metadata(attachment_id).await?;
+        let limit = preview::file_limit(filename.as_deref(), mime_type.as_deref());
+        if size.is_some_and(|value| value > limit as i64) {
             return Ok(preview::AttachmentPreview::Unsupported {
                 reason: "too_large".into(),
             });
         }
+        if let Some(kind) = preview::binary_kind(filename.as_deref(), mime_type.as_deref()) {
+            return Ok(kind);
+        }
         let path = self.get_attachment(attachment_id).await?;
-        let bytes = tokio::fs::read(path).await?;
-        // Parsing untrusted office/spreadsheet formats is CPU-bound; keep it
-        // off the async runtime threads.
-        let preview = tokio::task::spawn_blocking(move || {
-            preview::build_preview(&bytes, filename.as_deref(), mime_type.as_deref())
+        static READERS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+        let permit = READERS.acquire().await.map_err(|_| CoreError::Offline)?;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            preview::file_preview(
+                std::path::Path::new(&path),
+                filename.as_deref(),
+                mime_type.as_deref(),
+                index,
+            )
         })
         .await
-        .map_err(|e| CoreError::Other(e.to_string()))?;
-        Ok(preview)
+        .map_err(|e| CoreError::Other(e.to_string()))
+    }
+
+    pub async fn preview_binary(&self, attachment_id: i64) -> Result<Vec<u8>> {
+        let (name, mime, size) = self.preview_metadata(attachment_id).await?;
+        if preview::binary_kind(name.as_deref(), mime.as_deref()).is_none()
+            || size
+                .is_some_and(|n| n > preview::file_limit(name.as_deref(), mime.as_deref()) as i64)
+        {
+            return Err(CoreError::Other("Unsupported binary preview".into()));
+        }
+        let path = self.get_attachment(attachment_id).await?;
+        tokio::task::spawn_blocking(move || {
+            preview::binary_file(
+                std::path::Path::new(&path),
+                name.as_deref(),
+                mime.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| CoreError::Other(e.to_string()))?
+        .ok_or_else(|| CoreError::Other("Invalid or oversized attachment".into()))
     }
 
     /// Compose "To" autocomplete. `account_id` Some scopes suggestions to the
@@ -5850,6 +5922,154 @@ mod trash_regression_tests {
     use super::*;
     use crate::db::testutil;
 
+    fn message_folder(conn: &rusqlite::Connection, id: i64) -> i64 {
+        conn.query_row("SELECT folder_id FROM messages WHERE id=?1", [id], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn filing_a_thread_preserves_its_local_reply_draft() {
+        let mut conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id,account_id,imap_name,role) VALUES
+             (2,1,'Archive','archive'),(3,1,'Drafts','drafts'),(4,1,'Trash','trash')",
+        )
+        .unwrap();
+        let (thread, received) =
+            testutil::seed_message(&conn, "sender@test.dev", "original", false);
+        let (_, draft) = testutil::seed_message(&conn, "me@test.dev", "draft", false);
+        conn.execute(
+            "UPDATE messages SET is_draft=1, uid=NULL, folder_id=3, thread_id=?1 WHERE id=?2",
+            [thread, draft],
+        )
+        .unwrap();
+        for (kind, folder) in [(ActionKind::Archive, 2), (ActionKind::Trash, 4)] {
+            assert_eq!(
+                apply_thread_action(&mut conn, thread, kind, None)
+                    .unwrap()
+                    .len(),
+                1
+            );
+            assert_eq!(message_folder(&conn, draft), 3);
+            assert_eq!(message_folder(&conn, received), folder);
+        }
+        assert_eq!(
+            conn.query_row(
+                "SELECT COUNT(*) FROM pending_actions WHERE message_id=?1",
+                [draft],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn restore_finds_the_previous_folder_and_leaves_other_thread_members_in_place() {
+        let mut conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO folders (id,account_id,imap_name,role) VALUES
+             (2,1,'Trash','trash'),(3,1,'Sent','sent'),(4,1,'Project',NULL),(5,1,'Drafts','drafts')",
+        ).unwrap();
+        let (thread, incoming) =
+            testutil::seed_message(&conn, "sender@test.dev", "original", false);
+        let (_, filed) = testutil::seed_message(&conn, "sender@test.dev", "filed", false);
+        let (_, sent) = testutil::seed_message(&conn, "me@test.dev", "sent", false);
+        let (_, draft) = testutil::seed_message(&conn, "me@test.dev", "draft", false);
+        conn.execute(
+            "UPDATE messages SET thread_id=?1,folder_id=2 WHERE id IN (?2,?3)",
+            [thread, filed, sent],
+        )
+        .unwrap();
+        conn.execute("UPDATE messages SET is_outgoing=1 WHERE id=?1", [sent])
+            .unwrap();
+        conn.execute(
+            "UPDATE messages SET thread_id=?1,is_draft=1,folder_id=5,uid=NULL WHERE id=?2",
+            [thread, draft],
+        )
+        .unwrap();
+        let pending = repo::actions::enqueue(
+            &conn,
+            1,
+            "trash",
+            Some(filed),
+            Some(thread),
+            &serde_json::json!({"srcFolderId":4,"targetFolderId":2}),
+            None,
+        )
+        .unwrap();
+        assert!(restore_trash_threads(&mut conn, &[thread], None).is_err());
+        assert_eq!(message_folder(&conn, filed), 2);
+        assert_eq!(message_folder(&conn, sent), 2);
+        repo::actions::set_state(&conn, pending, "done", None).unwrap();
+        let moves = restore_trash_threads(&mut conn, &[thread], None).unwrap();
+        assert_eq!(moves.len(), 2);
+        assert!(
+            moves
+                .iter()
+                .all(|(id, _)| repo::actions::get(&conn, *id).unwrap().unwrap().kind == "move")
+        );
+        assert_eq!(
+            (
+                message_folder(&conn, incoming),
+                message_folder(&conn, filed),
+                message_folder(&conn, sent),
+                message_folder(&conn, draft)
+            ),
+            (1, 4, 3, 5)
+        );
+        assert!(
+            apply_thread_action(&mut conn, thread, ActionKind::Restore, None)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn restoring_to_a_single_folder_rejects_a_mixed_account_batch_atomically() {
+        let mut conn = testutil::conn();
+        testutil::seed_account(&conn);
+        conn.execute_batch(
+            "INSERT INTO accounts (id,email,provider,auth_kind,username,imap_host,imap_port,smtp_host,smtp_port,created_at)
+             SELECT 2,'other@test.dev',provider,auth_kind,username,imap_host,imap_port,smtp_host,smtp_port,created_at FROM accounts WHERE id=1;
+             INSERT INTO folders (id,account_id,imap_name,role) VALUES (2,1,'Trash','trash'),(3,2,'Trash','trash');",
+        ).unwrap();
+        let (first_thread, first) =
+            testutil::seed_message(&conn, "sender@test.dev", "first", false);
+        let (second_thread, second) =
+            testutil::seed_message(&conn, "sender@test.dev", "second", false);
+        conn.execute("UPDATE messages SET folder_id=2 WHERE id=?1", [first])
+            .unwrap();
+        conn.execute(
+            "UPDATE threads SET account_id=2 WHERE id=?1",
+            [second_thread],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE messages SET account_id=2,folder_id=3 WHERE id=?1",
+            [second],
+        )
+        .unwrap();
+        let params = ActionParams {
+            target_folder_id: Some(1),
+            wake_at: None,
+            label_id: None,
+        };
+        assert!(
+            restore_trash_threads(&mut conn, &[first_thread, second_thread], Some(&params))
+                .is_err()
+        );
+        assert_eq!(
+            (message_folder(&conn, first), message_folder(&conn, second)),
+            (2, 3)
+        );
+        assert!(!repo::actions::has_pending_for_message(&conn, first).unwrap());
+    }
+
     #[test]
     fn trash_moves_custom_folder_mail_and_hides_it_from_normal_views() {
         let mut c = testutil::conn();
@@ -6038,6 +6258,55 @@ pub(crate) fn enqueue_move(
     )
 }
 
+fn validated_restore_folder(
+    conn: &rusqlite::Connection,
+    folder_id: i64,
+) -> Result<repo::folders::Folder> {
+    repo::folders::get(conn, folder_id)?
+        .filter(|f| !matches!(f.role.as_deref(), Some(roles::TRASH | roles::DRAFTS)))
+        .ok_or_else(|| {
+            CoreError::ActionRejected("Выберите папку для восстановления письма.".into())
+        })
+}
+
+fn restore_destination(
+    conn: &rusqlite::Connection,
+    account_id: i64,
+    message_id: i64,
+    trash_folder: i64,
+) -> Result<i64> {
+    // Look at the latest move in either direction. An earlier Trash action
+    // must not determine the destination after a restore and external move.
+    let former_folder = conn
+        .query_row(
+            "SELECT f.id FROM (
+             SELECT payload FROM pending_actions
+             WHERE account_id=?1 AND message_id=?2 AND state IN ('pending','inflight','done')
+               AND kind IN ('archive','unarchive','trash','move','spam','not_spam')
+             ORDER BY id DESC LIMIT 1
+         ) last_move JOIN folders f ON f.id=json_extract(last_move.payload,'$.srcFolderId')
+         WHERE json_extract(last_move.payload,'$.targetFolderId')=?3 AND f.account_id=?1
+           AND COALESCE(f.role,'') NOT IN ('trash','drafts')",
+            rusqlite::params![account_id, message_id, trash_folder],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(folder) = former_folder {
+        return Ok(folder);
+    }
+    let outgoing = conn.query_row(
+        "SELECT is_outgoing FROM messages WHERE id=?1",
+        [message_id],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if outgoing && let Some(sent) = repo::folders::by_role(conn, account_id, roles::SENT)? {
+        return Ok(sent.id);
+    }
+    repo::folders::by_role(conn, account_id, roles::INBOX)?
+        .map(|folder| folder.id)
+        .ok_or_else(|| CoreError::NotFound("no inbox folder".into()))
+}
+
 /// Optimistic local mutation + enqueue, in one transaction.
 /// Returns (action_id, account_id) pairs.
 fn apply_thread_action(
@@ -6046,8 +6315,38 @@ fn apply_thread_action(
     kind: ActionKind,
     params: Option<&ActionParams>,
 ) -> Result<Vec<(i64, i64)>> {
-    trash::ensure_not_deleting(conn, thread_id)?;
     let tx = conn.transaction()?;
+    let actions = apply_thread_action_in_transaction(&tx, thread_id, kind, params)?;
+    tx.commit()?;
+    Ok(actions)
+}
+
+fn restore_trash_threads(
+    conn: &mut rusqlite::Connection,
+    thread_ids: &[i64],
+    params: Option<&ActionParams>,
+) -> Result<Vec<(i64, i64)>> {
+    let tx = conn.transaction()?;
+    let mut actions = Vec::new();
+    for &id in thread_ids {
+        actions.extend(apply_thread_action_in_transaction(
+            &tx,
+            id,
+            ActionKind::Restore,
+            params,
+        )?);
+    }
+    tx.commit()?;
+    Ok(actions)
+}
+
+fn apply_thread_action_in_transaction(
+    tx: &rusqlite::Transaction,
+    thread_id: i64,
+    kind: ActionKind,
+    params: Option<&ActionParams>,
+) -> Result<Vec<(i64, i64)>> {
+    trash::ensure_not_deleting(tx, thread_id)?;
     let mut out: Vec<(i64, i64)> = Vec::new();
 
     let account_id: i64 = tx.query_row(
@@ -6056,18 +6355,16 @@ fn apply_thread_action(
         |r| r.get(0),
     )?;
 
-    // Most thread actions intentionally ignore drafts. Archive and Trash are
-    // exceptions: users can file or discard a draft from the Drafts view, and
-    // excluding it here made the optimistic removal snap back on reconciliation.
-    let include_drafts = matches!(kind, ActionKind::Archive | ActionKind::Trash);
+    // Drafts have their own lifecycle. A reply draft may share a thread with
+    // received mail but must never be passed to remote folder operations.
     let mut stmt = tx.prepare(
         "SELECT m.id, m.folder_id, m.uid, m.is_read, m.is_starred, COALESCE(f.role,'')
          FROM messages m LEFT JOIN folders f ON f.id = m.folder_id
-         WHERE m.thread_id = ?1 AND (m.is_draft = 0 OR ?2 = 1)",
+         WHERE m.thread_id = ?1 AND m.is_draft = 0",
     )?;
     #[allow(clippy::type_complexity)]
     let msgs: Vec<(i64, Option<i64>, Option<i64>, bool, bool, String)> = stmt
-        .query_map(rusqlite::params![thread_id, include_drafts as i64], |r| {
+        .query_map([thread_id], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -6114,7 +6411,6 @@ fn apply_thread_action(
             if let Some((id, _f, _u, _r, is_starred, _role)) = msgs.iter().max_by_key(|m| m.0) {
                 if *is_starred {
                     repo::threads::recompute(&tx, thread_id)?;
-                    tx.commit()?;
                     return Ok(out);
                 }
                 repo::messages::set_starred(&tx, *id, true)?;
@@ -6163,7 +6459,7 @@ fn apply_thread_action(
                 .ok_or_else(|| CoreError::NotFound(format!("no {target_role} folder")))?;
             for (id, f, u, _r, _s, role) in &msgs {
                 let movable = match kind {
-                    ActionKind::Archive => role == roles::INBOX || role == roles::DRAFTS,
+                    ActionKind::Archive => role == roles::INBOX,
                     // Custom IMAP folders have no special-use role but are
                     // valid move sources too. Compare concrete folder ids.
                     _ => *f != Some(target),
@@ -6213,6 +6509,41 @@ fn apply_thread_action(
                         enqueue_move(&tx, account_id, thread_id, *id, *f, *u, target, "move")?;
                     out.push((aid, account_id));
                 }
+            }
+        }
+        ActionKind::Restore => {
+            let target = params.and_then(|p| p.target_folder_id);
+            if let Some(target) = target
+                && validated_restore_folder(&tx, target)?.account_id != account_id
+            {
+                return Err(CoreError::ActionRejected(
+                    "Для восстановления выберите папку того же почтового ящика.".into(),
+                ));
+            }
+            for (id, source, uid, _, _, role) in &msgs {
+                let Some(trash_folder) = source.filter(|_| role == roles::TRASH) else {
+                    continue;
+                };
+                if repo::actions::has_active_move_to(tx, *id, trash_folder)? {
+                    return Err(CoreError::ActionRejected(
+                        "Письмо ещё перемещается в корзину. Повторите восстановление после синхронизации.".into(),
+                    ));
+                }
+                let destination = match target {
+                    Some(folder) => folder,
+                    None => restore_destination(&tx, account_id, *id, trash_folder)?,
+                };
+                let aid = enqueue_move(
+                    &tx,
+                    account_id,
+                    thread_id,
+                    *id,
+                    *source,
+                    *uid,
+                    destination,
+                    "move",
+                )?;
+                out.push((aid, account_id));
             }
         }
         ActionKind::Snooze => {
@@ -6284,7 +6615,6 @@ fn apply_thread_action(
     }
 
     repo::threads::recompute(&tx, thread_id)?;
-    tx.commit()?;
     Ok(out)
 }
 

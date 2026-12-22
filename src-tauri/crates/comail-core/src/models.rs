@@ -62,6 +62,17 @@ pub struct Account {
     pub sync_state: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MostMailStatus {
+    pub account: String,
+    pub ready: bool,
+    pub error: Option<String>,
+    pub checked_at: String,
+    #[serde(default)]
+    pub body_delayed: bool,
+}
+
 /// Full account row including server config - internal, never sent to frontend.
 #[derive(Debug, Clone)]
 pub struct AccountConfig {
@@ -81,9 +92,9 @@ impl AccountConfig {
     /// The local corporate Exchange adapter saves Sent on the server itself.
     pub fn is_most_bridge(&self) -> bool {
         self.imap_host == "127.0.0.1"
-            && self.imap_port == 17993
+            && self.imap_port == 27993
             && self.smtp_host == "127.0.0.1"
-            && self.smtp_port == 17587
+            && self.smtp_port == 27587
             && self.username.starts_with("mostmail-")
     }
 }
@@ -270,6 +281,7 @@ pub enum ActionKind {
     Archive,
     Unarchive,
     Trash,
+    Restore,
     DeletePermanently,
     Spam,
     NotSpam,
@@ -291,6 +303,7 @@ impl ActionKind {
             ActionKind::Archive => "archive",
             ActionKind::Unarchive => "unarchive",
             ActionKind::Trash => "trash",
+            ActionKind::Restore => "restore",
             ActionKind::DeletePermanently => "delete_permanently",
             ActionKind::Spam => "spam",
             ActionKind::NotSpam => "not_spam",
@@ -311,6 +324,7 @@ impl ActionKind {
             "archive" => ActionKind::Archive,
             "unarchive" => ActionKind::Unarchive,
             "trash" => ActionKind::Trash,
+            "restore" => ActionKind::Restore,
             "delete_permanently" => ActionKind::DeletePermanently,
             "spam" => ActionKind::Spam,
             "not_spam" => ActionKind::NotSpam,
